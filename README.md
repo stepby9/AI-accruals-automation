@@ -10,7 +10,7 @@ Run the main menu application:
 python main.py
 ```
 
-This provides a simple terminal interface to access all automation functions.
+This provides a simple terminal interface to access all automation functions. 
 You can also run it using START_AUTOMATION batch Windows batch file.
 
 ## Main Menu Options
