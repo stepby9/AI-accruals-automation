@@ -163,6 +163,48 @@ Your limits depend on your OpenAI usage tier:
 With default settings (3 workers), you'll stay well under limits for any tier.
 Check your tier at: https://platform.openai.com/settings/organization/limits
 
+### Memory-Efficient Batch Processing
+
+**Automatic Batch Mode Detection:**
+
+The accrual analysis script automatically detects large datasets and switches to batch processing mode to avoid loading all data into memory at once.
+
+**When Batch Mode Activates:**
+- Automatically for datasets > 2,000 PO lines
+- Can be forced with `--force-batch` flag (useful for testing)
+
+**How It Works:**
+1. Queries Snowflake for total PO count
+2. If count > 2,000, processes in batches of 100 POs (configurable)
+3. For each batch:
+   - Load 100 PO lines from Snowflake
+   - Load only the bills related to those 100 POs
+   - Process with parallel workers
+   - Save results to CSV
+   - Clear memory and move to next batch
+
+**Memory Usage:**
+- Standard mode (< 2,000 POs): ~50-200 MB (loads all data at once)
+- Batch mode (> 2,000 POs): ~5-10 MB per batch (memory-efficient)
+
+**Example Usage:**
+```bash
+# Auto-detect (uses batch if > 2,000 POs)
+python run_accrual_analysis.py
+
+# Force batch mode for testing (even with 100 POs)
+python run_accrual_analysis.py --force-batch
+
+# Custom batch size (default is 100)
+python run_accrual_analysis.py --batch-size 50
+```
+
+**Performance Tradeoff:**
+- Standard mode: 1 Snowflake query (faster startup, more memory)
+- Batch mode: Multiple queries (slower startup, memory-efficient)
+- For most monthly workloads (100-1000 POs), standard mode is optimal
+- For large one-time analyses (10,000+ POs), batch mode prevents memory issues
+
 ## Output Files
 
 ### CSV Results (data/results/)
@@ -299,9 +341,11 @@ python run_invoice_extraction.py --workers 5      # Use 5 workers
 python run_invoice_extraction.py BILL_ID          # Extract specific bill
 
 # Accrual Analysis
-python run_accrual_analysis.py                    # Analyze all PO lines
+python run_accrual_analysis.py                    # Analyze all PO lines (auto-detects batch mode)
 python run_accrual_analysis.py --month "Oct 2025" # Specific month
 python run_accrual_analysis.py --workers 5        # Use 5 workers
+python run_accrual_analysis.py --batch-size 50    # Process in batches of 50 POs
+python run_accrual_analysis.py --force-batch      # Force batch mode (for testing with small data)
 
 # Upload to Snowflake
 python upload_to_snowflake.py                     # Upload invoices

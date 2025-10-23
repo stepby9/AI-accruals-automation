@@ -560,6 +560,82 @@ class SnowflakeDataClient:
             logger.error(f"Error uploading accrual analysis CSV to Snowflake: {str(e)}")
             return False
 
+    def get_po_count(self) -> int:
+        """
+        Get count of PO lines in the analysis view (lightweight query)
+
+        Returns:
+            Total number of PO lines available for analysis
+        """
+        try:
+            with self._get_connection() as conn:
+                cursor = conn.cursor()
+
+                query = """
+                    SELECT COUNT(*) as count
+                    FROM PSEDM_FINANCE_PROD.EDM_GTM_FPA.ACCRUALS_AUTOMATION_PO_ANALYSIS_INPUT
+                """
+
+                cursor.execute(query)
+                result = cursor.fetchone()
+                count = result[0] if result else 0
+
+                logger.info(f"PO count in Snowflake view: {count}")
+                return count
+
+        except Exception as e:
+            logger.error(f"Error fetching PO count: {str(e)}")
+            return 0
+
+    def get_po_lines_batch(self, limit: int, offset: int) -> List[Dict]:
+        """
+        Get a batch of PO lines using LIMIT and OFFSET for memory-efficient processing
+
+        Args:
+            limit: Number of rows to fetch
+            offset: Number of rows to skip
+
+        Returns:
+            List of dicts with PO line data for this batch
+        """
+        try:
+            with self._get_connection() as conn:
+                cursor = conn.cursor(DictCursor)
+
+                query = """
+                    SELECT
+                        LOOKUP_KEY,
+                        PO_NUMBER,
+                        "Vendor Name" as vendor_name,
+                        GL_ACCOUNT_NAME,
+                        "Start Date" as start_date,
+                        "End Date" as end_date,
+                        "Vendor Delivery Date" as vendor_delivery_date,
+                        REQUESTING_EMPLOYEE,
+                        MEMO,
+                        NOTES_TO_PROCUREMENT,
+                        DESCRIPTION,
+                        FOREIGN_CURRENCY,
+                        "Total Amount - Foreign Currency" as total_amount_foreign,
+                        "Billed Amount- Foreign Currency" as billed_amount_foreign,
+                        "Unbilled Amount - Foreign Currency" as unbilled_amount_foreign
+                    FROM PSEDM_FINANCE_PROD.EDM_GTM_FPA.ACCRUALS_AUTOMATION_PO_ANALYSIS_INPUT
+                    ORDER BY LOOKUP_KEY
+                    LIMIT %s OFFSET %s
+                """
+
+                cursor.execute(query, (limit, offset))
+                rows = cursor.fetchall()
+
+                po_lines = [dict(row) for row in rows]
+
+                logger.info(f"Loaded batch of {len(po_lines)} PO lines (offset {offset}) from Snowflake")
+                return po_lines
+
+        except Exception as e:
+            logger.error(f"Error fetching PO lines batch: {str(e)}")
+            return []
+
     def get_po_lines_for_accrual_analysis(self) -> List[Dict]:
         """
         Get all PO lines that need accrual analysis from Snowflake view
@@ -590,6 +666,7 @@ class SnowflakeDataClient:
                         "Billed Amount- Foreign Currency" as billed_amount_foreign,
                         "Unbilled Amount - Foreign Currency" as unbilled_amount_foreign
                     FROM PSEDM_FINANCE_PROD.EDM_GTM_FPA.ACCRUALS_AUTOMATION_PO_ANALYSIS_INPUT
+                    ORDER BY LOOKUP_KEY
                 """
 
                 cursor.execute(query)
@@ -604,11 +681,88 @@ class SnowflakeDataClient:
             logger.error(f"Error fetching PO lines for accrual analysis: {str(e)}")
             return []
 
+    def get_related_bills_for_pos(self, po_numbers: List[str]) -> Dict[str, List[Dict]]:
+        """
+        Get related bills for a specific list of PO numbers from
+        ACCRUALS_AUTOMATION_RELATED_BILLS_FOR_ANALYSIS_INPUT view.
+
+        This method filters bills by PO_NUMBER to support batch processing
+        and avoid loading all bills into memory at once.
+
+        Args:
+            po_numbers: List of PO numbers to fetch bills for
+
+        Returns:
+            Dict mapping PO_NUMBER to list of bill line items
+        """
+        if not po_numbers:
+            return {}
+
+        try:
+            with self._get_connection() as conn:
+                cursor = conn.cursor(DictCursor)
+
+                # Create IN clause for PO numbers
+                # Snowflake supports up to 16,384 items in IN clause
+                placeholders = ','.join(['%s'] * len(po_numbers))
+
+                query = f"""
+                    SELECT
+                        PO_NUMBER,
+                        BILL_NUMBER,
+                        BILL_TRANSACTION_ID,
+                        ACCOUNT_NAME,
+                        POSTING_PERIOD,
+                        CALENDAR_PERIOD,
+                        BILL_MEMO,
+                        BILL_LINE_MEMO,
+                        BILL_CURRENCY,
+                        BILL_AMOUNT_FOREIGN,
+                        RELATED_INVOICE_NAME,
+                        RELATED_INVOICE_DATE,
+                        RELATED_INVOICE_SERVICE_DESCRIPTION,
+                        RELATED_INVOICE_SERVICE_PERIOD,
+                        RELATED_INVOICE_LINE_ITEMS_SUMMARY,
+                        RELATED_INVOICE_TOTAL_NET_AMOUNT
+                    FROM PSEDM_FINANCE_PROD.EDM_GTM_FPA.ACCRUALS_AUTOMATION_RELATED_BILLS_FOR_ANALYSIS_INPUT
+                    WHERE PO_NUMBER IN ({placeholders})
+                    ORDER BY PO_NUMBER, POSTING_PERIOD DESC, BILL_TRANSACTION_ID
+                """
+
+                logger.info(f"Fetching related bills for {len(po_numbers)} POs from Snowflake...")
+                cursor.execute(query, po_numbers)
+                rows = cursor.fetchall()
+
+                # Group bills by PO_NUMBER
+                bills_by_po = {}
+                for row in rows:
+                    bill_dict = dict(row)
+                    po_number = bill_dict.get('PO_NUMBER')
+
+                    if po_number not in bills_by_po:
+                        bills_by_po[po_number] = []
+
+                    bills_by_po[po_number].append(bill_dict)
+
+                total_bills = len(rows)
+                total_pos = len(bills_by_po)
+                logger.info(f"Loaded {total_bills} bill line items for {total_pos} POs from Snowflake")
+
+                return bills_by_po
+
+        except Exception as e:
+            logger.error(f"Error fetching related bills for POs: {str(e)}")
+            return {}
+
     def get_all_related_bills(self) -> Dict[str, List[Dict]]:
         """
         Get ALL related bills and invoice data from
         ACCRUALS_AUTOMATION_RELATED_BILLS_FOR_ANALYSIS_INPUT view
         and group them by PO_NUMBER for efficient in-memory lookup
+
+        NOTE: This method loads all bills into memory at once.
+        For large datasets (5000+ POs), consider using get_related_bills_for_pos()
+        with batch processing instead.
 
         Returns:
             Dict mapping PO_NUMBER to list of bill line items

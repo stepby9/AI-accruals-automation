@@ -108,10 +108,13 @@ files = downloader.download_bill_invoices("26358814")
 
 #### Read Operations (from views):
 - `get_bills_to_download()` - Bills needing invoice download
-- `get_po_lines_for_month(month)` - PO lines to analyze
-- `get_related_bills(po_number)` - Related bills for PO line
+- `get_po_count()` - Total count of PO lines (for batch mode detection)
+- `get_po_lines_for_accrual_analysis()` - All PO lines (standard mode)
+- `get_po_lines_batch(limit, offset)` - PO lines in batches (batch mode)
+- `get_all_related_bills()` - All related bills (standard mode)
+- `get_related_bills_for_pos(po_numbers)` - Bills for specific POs (batch mode)
 - `get_already_processed_bills()` - Skip logic for invoices
-- `get_already_analyzed_po_lines(month)` - Skip logic for analysis
+- `get_analyzed_po_lines_for_month(month)` - Skip logic for analysis
 
 #### Write Operations (to tables):
 - `upload_csv_to_snowflake(csv_path)` - Bulk insert invoice data
@@ -509,6 +512,54 @@ class AppConfig:
 - **TPM**: 10,000,000 tokens/minute
 - **With 10 workers**: ~60 requests/min, ~330K tokens/min (well under limits)
 
+### Memory Usage & Scalability
+
+**Adaptive Batch Processing** (for accrual analysis only):
+
+The system automatically switches between two processing modes based on dataset size:
+
+#### Standard Mode (< 2,000 PO lines)
+- Loads all PO lines and bills into memory at once
+- **Memory**: ~50-200 MB (depends on number of bills)
+- **Queries**: 2 Snowflake queries (1 for POs, 1 for bills)
+- **Best for**: Typical monthly workloads (100-1,000 POs)
+
+#### Batch Mode (≥ 2,000 PO lines)
+- Processes in configurable batches (default: 100 POs per batch)
+- **Memory**: ~5-10 MB per batch (bounded, scales to millions of POs)
+- **Queries**: ~(Total POs / Batch Size) × 2 queries
+- **Best for**: Large one-time analyses or historical data processing
+
+**Example Memory Scaling**:
+| Dataset Size | Mode | Memory | Queries | Time |
+|---|---|---|---|---|
+| 100 POs | Standard | ~10 MB | 2 | ~10 min (3 workers) |
+| 1,000 POs | Standard | ~100 MB | 2 | ~100 min |
+| 2,000 POs | Standard | ~200 MB | 2 | ~200 min |
+| 5,000 POs | **Batch** | ~5-10 MB | ~102 | ~500 min |
+| 20,000 POs | **Batch** | ~5-10 MB | ~402 | ~2,000 min |
+
+**Force Batch Mode** (for testing):
+```bash
+python run_accrual_analysis.py --force-batch --batch-size 50
+```
+
+**How Batch Mode Works**:
+1. Query Snowflake for total PO count
+2. Calculate number of batches needed
+3. For each batch:
+   - Fetch N PO lines using `LIMIT/OFFSET`
+   - Extract PO numbers from batch
+   - Fetch bills using `WHERE PO_NUMBER IN (...)`
+   - Process batch with parallel workers
+   - Append results to CSV
+   - Clear memory (garbage collection)
+4. Repeat until all batches processed
+
+**Trade-offs**:
+- Standard mode: Faster startup, higher memory
+- Batch mode: Slower startup (more queries), constant low memory
+
 ---
 
 ## Error Handling & Resilience
@@ -570,6 +621,18 @@ except Exception as e:
 - **I/O bound**: Waiting on API responses (not CPU bound)
 - **OpenAI SDK**: Uses requests library (blocking I/O)
 - **Good enough**: 10-60 items/minute is sufficient
+
+### Why Adaptive Batch Processing?
+- **Memory efficiency**: Prevents OOM errors with large datasets (10,000+ POs)
+- **No code changes needed**: Automatically activates when needed
+- **Optimal for common case**: Small datasets use fast standard mode
+- **Scalable**: Can process millions of PO lines with bounded memory
+- **Testing-friendly**: `--force-batch` flag for testing with small data
+- **Trade-off aware**: More queries for large datasets, but memory stays constant
+
+**Design Pattern**: "Optimize for the common case, handle the edge case gracefully"
+- Common case (< 2,000 POs): Fast, simple, loads everything
+- Edge case (> 2,000 POs): Slower but memory-safe, prevents crashes
 
 ---
 
