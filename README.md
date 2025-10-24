@@ -136,22 +136,26 @@ CSV_RESULTS_DIR=G:\path\to\your\google\drive\Results
 - With 3 workers: ~18 invoices/minute or ~18 PO lines/minute
 - With 10 workers: ~60 invoices/minute or ~60 PO lines/minute
 
-**Token Usage & Costs (GPT-4o):**
+**Token Usage & Costs:**
 
-*Invoice Extraction:*
+*Invoice Extraction (GPT-4o Vision):*
 - Average: ~3,700 tokens per invoice (3,300 input + 400 output)
-- Cost: ~$0.0123 per invoice ($2.50/1M input, $10.00/1M output)
+- GPT-4o pricing: $2.50/1M input, $10.00/1M output
+- Cost: ~$0.0123 per invoice
 - 100 invoices: ~$1.23
 - 1,000 invoices: ~$12.30
 
-*Accrual Analysis:*
-- Average: ~5,500 tokens per PO line (5,000 input + 500 output)
-- Cost: ~$0.0175 per PO line
-- 100 PO lines: ~$1.75
-- 1,000 PO lines: ~$17.50
+*Accrual Analysis (GPT-5-mini):*
+- Average: ~11,000 tokens per PO line (8,000 input + 3,000 output)
+- GPT-5-mini pricing: $0.25/1M input, $2.00/1M output
+- Cost: ~$0.008 per PO line
+- 100 PO lines: ~$0.80
+- 1,000 PO lines: ~$8.00
 
-*Total Monthly Cost Example:*
-- 500 invoices + 500 PO lines = ~$14.90 per month
+*Total Monthly Cost Examples:*
+- 100 invoices + 100 PO lines = ~$2.03 per month
+- 500 invoices + 500 PO lines = ~$10.13 per month
+- 1,000 invoices + 1,000 PO lines = ~$20.25 per month
 
 **OpenAI Rate Limits (Tier-based):**
 

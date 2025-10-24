@@ -14,7 +14,8 @@ echo.
 REM Change to script directory
 cd /d "%~dp0"
 
-REM Run Python application
+REM Activate virtual environment and run Python application
+call venv\Scripts\activate.bat
 python main.py
 
 REM Keep window open if there's an error

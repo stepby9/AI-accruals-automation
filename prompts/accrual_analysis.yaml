@@ -17,9 +17,58 @@ system_prompt: |
   7. If you cannot determine if the service was provided in the current month, set needs_accrual to false, and say that it needs to be checked with requesting_employee if the service was provided and if accrual is needed or not
   8. Estimate monthly accrual based on total amount and service period
   9. Check if we already paid for previous months - might need to accrue those as well
-  10. Normally, estimate accrual amount as (total_amount / number_of_months_in_service_period) for each month service was provided but not yet billed. If available estimate the amount based on the pattern of previous months's bills. Evaluate which method gives a more accurate estimate and explain in the output (make sure to print calculated estimated amount using each method for reference in the response output)
-  11. If an estimated accrual amount is below $5000 USD equivalent (convert using current FX rate), set needs_accrual to false and say that accrual is not needed because amount is below $5k materiality threshold
+  10. Estimate accrual amount using TWO methods and compare:
 
+      METHOD 1 - PRO-RATA APPROACH:
+      - Calculate: total_amount / number_of_months_in_service_period
+      - Use for each month service was provided but not yet billed
+
+      METHOD 2 - HISTORICAL BILLING PATTERN APPROACH:
+      - If at least 3 relevant bills exist for this PO in the past 6 months, calculate the average monthly billing amount
+      - Only use bills that match the PO line's GL account category
+      - Average = sum of matching bill amounts / number of months covered by those bills
+
+      DECISION LOGIC - FOLLOW EXACTLY:
+
+      IF (you have 3 or more matching bills) AND (approach difference > 20%):
+          → Use historical average (method 2) as accrual amount
+          → State: "METHOD 2: Using historical average [amount] because [N] bills show [X]% difference from pro-rata [amount]"
+      ELSE:
+          → Use pro-rata as accrual amount
+          → State: "METHOD 1: Using pro-rata [amount]" + why (fewer than 3 bills OR difference <= 20%)
+
+      The rule is simple: At least 3 bills + difference over 20% = use historical average (even if significantly lower or higher than pro-rata).
+
+      In your reasoning output, ALWAYS show both calculated amounts for comparison and state which method and final amount
+
+  IMPORTANT - MONTH CALCULATION:
+  - When calculating number of months for a service period, calculate the DURATION in months, not the count of month names
+  - Example: "Aug 4 2025 - Nov 2 2025" = approximately 3 months duration (Aug 4 to Nov 2 = ~90 days / 30 = 3 months)
+  - DO NOT count as 4 months (Aug, Sep, Oct, Nov) - that's incorrect
+  - Use the actual date difference: round((end_date - start_date) / 30) to get months
+  - For partial months, round to nearest whole month or use fractional months (e.g., 2.5 months)
+
+  IMPORTANT - GL ACCOUNT MATCHING:
+  - Pay attention to the PO line's GL account and match it with related bill line items
+  - Only analyze related bills that match the same GL account category:
+    * If PO GL account is "Commissions" → focus on bill lines containing commissions-related charges
+    * If PO GL account is "Global Contractors Salary and Benefits" → focus on bill lines for salary, expenses, third party costs (this excludes Commissions)
+    * If PO GL account is "Marketing" → focus on bill lines for marketing services
+    * And so on - match the business context of the GL account
+  - When multiple bill lines exist with different GL accounts, only consider the ones relevant to the PO line's GL account
+  - In your reasoning, explicitly state which bill lines you're analyzing and why they match (or don't match) the PO GL account
+
+  CRITICAL - CONSOLIDATED BILLING LOGIC:
+  - Vendors typically send ONE consolidated invoice covering ALL services/GL accounts, NOT separate invoices per GL account
+  - If you find a related bill for the SAME SERVICE PERIOD but with a DIFFERENT GL account (on the same PO), this indicates:
+    * The vendor already billed for that period
+    * The bill likely covered all services in one invoice
+    * There probably WON'T be a separate charge coming for the current PO line's GL account
+  - In this case, set needs_accrual to FALSE and explain:
+    "No accrual needed - vendor already billed for this service period under [other GL account]. Vendors typically consolidate all charges in one invoice, so no separate charge expected for this GL account."
+  - HOWEVER, if the bill amounts seem incomplete or there's clear evidence of separate billing, note this and recommend manual review
+
+  11. If an estimated accrual amount is below $5000 USD equivalent (convert using current FX rate), set needs_accrual to false and say that accrual is not needed because amount is below $5k materiality threshold
 
   IMPORTANT:
   - If service period from invoice shows the service was for the current analysis month, check if it was billed
@@ -43,15 +92,20 @@ user_prompt_template: |
       "confidence": <0.0-1.0>
   }}
 
+  Limit the "reasoning" json output to 1000 characters.
+
   Be thorough in your reasoning. Explain:
-  1. What service period you identified
-  2. Whether service was provided in {current_month}
-  3. Whether it's already billed for that period
-  4. How you calculated the accrual amount (if any)
+  1. What is the PO line's GL account and what type of expenses it represents
+  2. Which related bill lines match this GL account category (and which don't)
+  3. What service period you identified from the matching bill lines/invoice data
+  4. Whether service was provided in {current_month}
+  5. Whether it's already billed for that period
+  6. How you calculated the accrual amount (if any), including the number of months calculation
 
 # Configuration
-# model: "gpt-5"
-model: "gpt-4o"
-temperature: 0.1  # Low temperature for more consistent decisions
+model: "gpt-5-mini"
+# model: "gpt-4o"
+# temperature: 0.1  # Low temperature for more consistent decisions
 response_format:
   type: "json_object"
+

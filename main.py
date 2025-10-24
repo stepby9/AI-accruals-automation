@@ -64,7 +64,7 @@ def download_invoices():
         from run_invoice_download import download_from_snowflake
 
         print(f"\n🚀 Starting RPA download...")
-        download_from_snowflake(headless=True)
+        download_from_snowflake(headless=False)
 
     except Exception as e:
         print(f"\n❌ Error: {str(e)}")
