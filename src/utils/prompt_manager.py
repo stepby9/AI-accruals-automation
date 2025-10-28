@@ -88,21 +88,21 @@ class PromptManager:
     def get_model_config(self, prompt_name: str) -> Dict[str, Any]:
         """Get the model configuration (model, temperature, max_tokens, etc.)"""
         config = self.get_prompt_config(prompt_name)
-        
+
         model_config = {
             'model': config.get('model', 'gpt-4')
         }
-        
-        # Handle both max_tokens (older models) and max_completion_tokens (GPT-5)
+
+        # Only add token limits if explicitly set in YAML
         if 'max_completion_tokens' in config:
-            model_config['max_completion_tokens'] = config.get('max_completion_tokens', 1000)
-        else:
-            model_config['max_tokens'] = config.get('max_tokens', 1000)
-        
-        # Only add temperature for models that support it (not GPT-5)
-        if 'temperature' in config and config.get('model', '').lower() != 'gpt-5':
-            model_config['temperature'] = config.get('temperature', 0.1)
-        
+            model_config['max_completion_tokens'] = config['max_completion_tokens']
+        elif 'max_tokens' in config:
+            model_config['max_tokens'] = config['max_tokens']
+
+        # Only add temperature if explicitly set in YAML
+        if 'temperature' in config:
+            model_config['temperature'] = config['temperature']
+
         return model_config
 
     def reload_prompts(self):

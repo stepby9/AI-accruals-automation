@@ -79,9 +79,9 @@ user_prompt_template: |
 
 # Configuration
 #gpt-4o
-# model: "gpt-5-mini"
+# model: "gpt-5"
 model: "gpt-4o"  # GPT-4o model for enhanced vision capabilities
-max_tokens: 2048
+# max_tokens: 2048
 temperature: 0.1
 
 #gpt-5
