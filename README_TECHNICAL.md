@@ -32,32 +32,34 @@ This is a Python-based automation system that uses AI (GPT-4o) to process invoic
 
 ```
 accruals/
-├── main.py                              # Interactive menu (entry point)
-├── run_invoice_download.py              # RPA download script
-├── run_invoice_extraction.py            # AI extraction script
-├── run_accrual_analysis.py              # AI analysis script
-├── upload_to_snowflake.py               # Upload invoices to DB
-├── upload_accrual_analysis_to_snowflake.py  # Upload analysis to DB
+├── main.py                                      # Interactive menu (entry point)
+├── run_invoice_download.py                      # RPA download script
+├── run_invoice_extraction.py                    # AI extraction script
+├── run_accrual_analysis.py                      # AI analysis script
+├── upload_to_snowflake.py                       # Upload invoices to DB
+├── upload_accrual_analysis_to_snowflake.py      # Upload analysis to DB
+├── migrate_gdrive_file_ids.py                   # Collect Google Drive file IDs
+├── upload_gdrive_file_ids_to_snowflake.py       # Upload file IDs to DB
 │
 ├── config/
-│   └── settings.py                      # Configuration classes from .env
+│   └── settings.py                              # Configuration classes from .env
 │
 ├── prompts/
-│   ├── invoice_extraction.yaml          # AI prompts for invoice processing
-│   └── accrual_analysis.yaml            # AI prompts for accrual decisions
+│   ├── invoice_extraction.yaml                  # AI prompts for invoice processing
+│   └── accrual_analysis.yaml                    # AI prompts for accrual decisions
 │
 └── src/
     ├── clients/
-    │   ├── netsuite_rpa_downloader.py   # Playwright browser automation
-    │   └── snowflake_data_client.py     # Snowflake queries & uploads
+    │   ├── netsuite_rpa_downloader.py           # Playwright browser automation
+    │   └── snowflake_data_client.py             # Snowflake queries & uploads
     │
     ├── processors/
-    │   ├── invoice_processor.py         # AI invoice extraction
-    │   └── accrual_engine.py            # AI accrual decision logic
+    │   ├── invoice_processor.py                 # AI invoice extraction
+    │   └── accrual_engine.py                    # AI accrual decision logic
     │
     └── utils/
-        ├── logger.py                    # Centralized logging
-        └── prompt_manager.py            # YAML prompt loader
+        ├── logger.py                            # Centralized logging
+        └── prompt_manager.py                    # YAML prompt loader
 ```
 
 ## Core Components
@@ -429,6 +431,50 @@ python run_accrual_analysis.py --workers 10      # 10 parallel workers
 python upload_to_snowflake.py
 python upload_accrual_analysis_to_snowflake.py
 ```
+
+---
+
+### 5. Google Drive File ID Sync
+
+**Purpose**: Collect Google Drive file IDs and shareable links for all invoice files.
+
+**migrate_gdrive_file_ids.py**:
+```python
+1. Connect to Google Drive API using service account
+2. Scan Bills folder recursively (with Shared Drive support)
+3. Extract bill numbers from folder structure (e.g., "26358814/invoice.pdf")
+4. Collect file metadata: ID, name, shareable link
+5. Create CSV: bill_number, file_name, google_drive_link
+6. Save to: CSV_RESULTS_DIR/gdrive_file_ids.csv
+```
+
+**upload_gdrive_file_ids_to_snowflake.py**:
+```python
+1. Read gdrive_file_ids.csv
+2. Count rows
+3. Ask user for confirmation
+4. Connect to Snowflake
+5. TRUNCATE existing data in ACCRUALS_AUTOMATION_FILE_GDRIVE_IDS
+6. Bulk INSERT new data
+7. REPLACE mode (replaces all existing data)
+```
+
+**Key Features**:
+- Supports Google Shared Drives (requires `supportsAllDrives=True`)
+- UTF-8 with BOM encoding for Excel compatibility (Japanese characters, etc.)
+- Clean links (removes `?usp=drivesdk` parameter)
+- Service account authentication (no OAuth required)
+
+**Usage**:
+```bash
+python migrate_gdrive_file_ids.py
+python upload_gdrive_file_ids_to_snowflake.py
+```
+
+**Requirements**:
+- Service account key file (JSON) with Google Drive API access
+- Service account must be added to Shared Drive with Viewer permission
+- Environment variable: `GOOGLE_SERVICE_ACCOUNT_KEY`
 
 ---
 

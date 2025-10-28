@@ -49,17 +49,30 @@ You can also run it using START_AUTOMATION batch Windows batch file.
 - Table: `ACCRUALS_AUTOMATION_ANALYSIS_RESULTS`
 - APPEND mode (doesn't replace existing data)
 
+### 🔹 Google Drive Sync
+
+**6. Collect Google Drive file IDs**
+- Scans Bills folder in Google Drive
+- Collects file IDs and shareable links for all invoices
+- Creates CSV mapping: bill number → file name → Google Drive link
+- Saves to: `gdrive_file_ids.csv`
+
+**7. Upload Google Drive file IDs to Snowflake**
+- Uploads Google Drive file IDs to Snowflake
+- Table: `ACCRUALS_AUTOMATION_FILE_GDRIVE_IDS`
+- REPLACE mode (replaces all existing data)
+
 ### 🔹 Utilities
 
-**6. Test NetSuite connection**
+**8. Test NetSuite connection**
 - Tests RPA browser automation
 - Opens browser window to verify login
 
-**7. View logs**
+**9. View logs**
 - Shows recent log files
 - Location: `logs/` directory
 
-**8. Check Snowflake connection**
+**10. Check Snowflake connection**
 - Tests database connectivity
 - Verifies credentials
 
@@ -73,6 +86,8 @@ You can also run it using START_AUTOMATION batch Windows batch file.
 3. Upload extracted invoices to Snowflake   → Saves to database
 4. Run accrual analysis for a month         → Analyzes PO lines
 5. Upload accrual analysis to Snowflake     → Saves results
+6. Collect Google Drive file IDs            → Scans Bills folder
+7. Upload Google Drive file IDs to Snowflake → Updates file links table
 ```
 
 ### Option 2: Re-run Analysis Only (If PO data changed)
@@ -120,6 +135,9 @@ LOG_LEVEL=INFO
 # Google Drive (for invoice storage)
 INVOICES_DIR=G:\path\to\your\google\drive\Bills
 CSV_RESULTS_DIR=G:\path\to\your\google\drive\Results
+
+# Google Service Account (for Google Drive API)
+GOOGLE_SERVICE_ACCOUNT_KEY=G:\path\to\service-account-key.json
 ```
 
 ### Performance Settings
@@ -216,6 +234,7 @@ python run_accrual_analysis.py --batch-size 50
 ```
 accrual_analysis_results.csv          - Monthly accrual analysis
 invoice_extraction_results.csv        - Extracted invoice data
+gdrive_file_ids.csv                   - Google Drive file IDs and links
 failed_downloads_YYYYMMDD_HHMMSS.csv  - Failed bill downloads
 ```
 
@@ -253,14 +272,17 @@ PSEDM_FINANCE_PROD.EDM_GTM_FPA.ACCRUALS_AUTOMATION_BILLS_TO_DOWNLOAD
 
 This means all PO lines received by the Python application are already filtered and ready for AI analysis.
 
-### Output Tables (Append)
+### Output Tables
 
 ```sql
--- Extracted invoice data
+-- Extracted invoice data (APPEND mode)
 PSEDM_FINANCE_PROD.EDM_GTM_FPA.ACCRUALS_AUTOMATION_EXTRACTED_INVOICES
 
--- Accrual analysis results
+-- Accrual analysis results (APPEND mode)
 PSEDM_FINANCE_PROD.EDM_GTM_FPA.ACCRUALS_AUTOMATION_ANALYSIS_RESULTS
+
+-- Google Drive file IDs and links (REPLACE mode)
+PSEDM_FINANCE_PROD.EDM_GTM_FPA.ACCRUALS_AUTOMATION_FILE_GDRIVE_IDS
 ```
 
 ## Incremental Processing
@@ -354,6 +376,10 @@ python run_accrual_analysis.py --force-batch      # Force batch mode (for testin
 # Upload to Snowflake
 python upload_to_snowflake.py                     # Upload invoices
 python upload_accrual_analysis_to_snowflake.py    # Upload analysis
+
+# Google Drive Sync
+python migrate_gdrive_file_ids.py                 # Collect Google Drive file IDs
+python upload_gdrive_file_ids_to_snowflake.py     # Upload file IDs to Snowflake
 ```
 
 ## Production Best Practices

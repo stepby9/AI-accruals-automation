@@ -850,3 +850,65 @@ class SnowflakeDataClient:
         except Exception as e:
             logger.error(f"Error fetching analyzed PO lines for month {analysis_month}: {str(e)}")
             return set()
+
+    def upload_gdrive_file_ids_to_snowflake(self, csv_file_path: str) -> bool:
+        """
+        REPLACE Google Drive file IDs CSV to Snowflake table ACCRUALS_AUTOMATION_FILE_GDRIVE_IDS
+        (Deletes existing data and replaces with new data)
+
+        Args:
+            csv_file_path: Path to CSV file with Google Drive file IDs
+
+        Returns:
+            True if upload successful, False otherwise
+        """
+        try:
+            import csv as csv_module
+
+            with self._get_connection() as conn:
+                cursor = conn.cursor()
+
+                # Read CSV
+                logger.info(f"Reading CSV file: {csv_file_path}")
+
+                with open(csv_file_path, 'r', encoding='utf-8-sig') as csvfile:
+                    reader = csv_module.DictReader(csvfile)
+                    rows = list(reader)
+
+                if not rows:
+                    logger.info("No rows to upload (CSV is empty)")
+                    return True
+
+                # Debug: print first row keys to verify column names
+                logger.info(f"CSV columns: {list(rows[0].keys())}")
+                logger.info(f"Replacing ACCRUALS_AUTOMATION_FILE_GDRIVE_IDS table with {len(rows)} rows")
+
+                # Step 1: Truncate table (clear all existing data)
+                logger.info("Truncating ACCRUALS_AUTOMATION_FILE_GDRIVE_IDS table...")
+                truncate_query = "TRUNCATE TABLE PSEDM_FINANCE_PROD.EDM_GTM_FPA.ACCRUALS_AUTOMATION_FILE_GDRIVE_IDS"
+                cursor.execute(truncate_query)
+
+                # Step 2: Insert new data
+                logger.info(f"Inserting {len(rows)} new rows...")
+                insert_query = """
+                    INSERT INTO PSEDM_FINANCE_PROD.EDM_GTM_FPA.ACCRUALS_AUTOMATION_FILE_GDRIVE_IDS
+                    (BILL_NUMBER, FILE_NAME, GOOGLE_DRIVE_LINK)
+                    VALUES (%s, %s, %s)
+                """
+
+                # Insert each row
+                for row in rows:
+                    cursor.execute(insert_query, (
+                        row['bill_number'] if row['bill_number'] else None,
+                        row['file_name'] if row['file_name'] else None,
+                        row['google_drive_link'] if row['google_drive_link'] else None
+                    ))
+
+                conn.commit()
+
+                logger.info(f"Successfully replaced table with {len(rows)} rows")
+                return True
+
+        except Exception as e:
+            logger.error(f"Error uploading Google Drive file IDs to Snowflake: {str(e)}")
+            return False
