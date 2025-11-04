@@ -11,7 +11,6 @@ Usage:
 
 import sys
 import os
-from pathlib import Path
 
 # Add src to Python path
 sys.path.append(os.path.join(os.path.dirname(__file__)))
@@ -72,19 +71,27 @@ def main():
 
         # Upload to Snowflake (REPLACE mode)
         print(f"📤 Uploading {csv_path.name} (REPLACE mode)...")
-        success = snowflake_client.upload_gdrive_file_ids_to_snowflake(str(csv_path))
+        result = snowflake_client.upload_gdrive_file_ids_to_snowflake(str(csv_path))
 
-        if success:
+        if result['success']:
             print("\n" + "=" * 80)
             print("✅ SUCCESS!")
             print("=" * 80)
-            print(f"   Replaced table with {row_count} rows")
-            print(f"   Table: ACCRUALS_AUTOMATION_FILE_GDRIVE_IDS")
+            print(f"   Table: PSEDM_FINANCE_PROD.EDM_GTM_FPA.ACCRUALS_AUTOMATION_FILE_GDRIVE_IDS")
+            print(f"")
+            print(f"   📊 Summary:")
+            print(f"      • Total rows in CSV: {result['total_rows']}")
+            print(f"      • Successfully inserted: {result['inserted']}")
+            print(f"      • Failed inserts: {result['failed']}")
             print("=" * 80)
-            logger.info(f"Successfully uploaded {row_count} Google Drive file IDs to Snowflake")
+            logger.info(f"Successfully uploaded {result['inserted']} Google Drive file IDs to Snowflake")
         else:
             print("\n" + "=" * 80)
             print("❌ UPLOAD FAILED")
+            print("=" * 80)
+            print(f"   Total rows in CSV: {result['total_rows']}")
+            print(f"   Successfully inserted: {result['inserted']}")
+            print(f"   Failed inserts: {result['failed']}")
             print("=" * 80)
             print("   Check the logs for details")
             logger.error("Failed to upload Google Drive file IDs to Snowflake")

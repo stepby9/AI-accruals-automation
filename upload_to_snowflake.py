@@ -70,12 +70,26 @@ def upload_csv_to_snowflake():
         print("✅ Connected to Snowflake")
 
         print(f"\n📤 Uploading {csv_path.name}...")
-        success = snowflake_client.upload_csv_to_snowflake(str(csv_path.absolute()))
+        print(f"   (Checking for duplicates and skipping already-uploaded records...)")
+        result = snowflake_client.upload_csv_to_snowflake(str(csv_path.absolute()))
 
-        if success:
-            print(f"\n✅ Successfully uploaded {row_count} rows to Snowflake!")
+        if result['success']:
+            print(f"\n✅ Upload complete!")
             print(f"   Table: PSEDM_FINANCE_PROD.EDM_GTM_FPA.ACCRUALS_AUTOMATION_EXTRACTED_INVOICES")
-            logger.info(f"Successfully uploaded {row_count} rows to Snowflake")
+            print(f"")
+            print(f"   📊 Summary:")
+            print(f"      • Total rows in CSV: {result['total_rows']}")
+            print(f"      • Successfully inserted: {result['inserted']}")
+            print(f"      • Skipped (duplicates): {result['skipped']}")
+            print(f"      • Failed inserts: {result['failed']}")
+
+            if result['failed'] > 0:
+                print(f"")
+                print(f"   ⚠️  {result['failed']} rows failed to insert")
+                print(f"      Failed rows saved to: failed_upload_to_snowflake_YYYYMMDD_HHMMSS.csv")
+                print(f"      Check logs for detailed error messages")
+
+            logger.info(f"Upload process completed: {result['inserted']} inserted, {result['skipped']} skipped, {result['failed']} failed")
 
             print("\n" + "=" * 60)
             print("🎉 Upload complete!")

@@ -298,8 +298,15 @@ def run_invoice_extraction(max_workers=3):
         # Prepare CSV output
         from config.settings import CSV_RESULTS_DIR
         csv_path = CSV_RESULTS_DIR / "invoice_extraction_results.csv"
-        results_data = []
+
+        # Create separate CSV for failed extractions with timestamp
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        failed_csv_path = CSV_RESULTS_DIR / f"failed_invoice_extraction_{timestamp}.csv"
+
+        results_data = []  # Successful extractions only (is_invoice == True)
+        failed_data = []   # Failed extractions (FAILED or ERROR)
         newly_processed_count = 0
+        failed_count = 0
 
         # Clear CSV file at start of each run (fresh start)
         with open(csv_path, 'w', newline='', encoding='utf-8-sig') as csvfile:
@@ -310,6 +317,14 @@ def run_invoice_extraction(max_workers=3):
             writer = csv.DictWriter(csvfile, fieldnames=fieldnames)
             writer.writeheader()
         logger.info("Cleared CSV file for fresh run")
+
+        # Create failed CSV with header
+        with open(failed_csv_path, 'w', newline='', encoding='utf-8-sig') as csvfile:
+            fieldnames = ['bill_id', 'file_name', 'failure_reason', 'error_details',
+                         'processing_time_seconds', 'file_path']
+            writer = csv.DictWriter(csvfile, fieldnames=fieldnames)
+            writer.writeheader()
+        logger.info(f"Created failed extractions CSV: {failed_csv_path.name}")
 
         # Load existing processed invoices from Snowflake (single query at startup)
         print("🔍 Checking Snowflake for already processed invoices...")
@@ -353,20 +368,107 @@ def run_invoice_extraction(max_workers=3):
                 for file_path, bill_id, index in file_bill_pairs
             }
 
+            # Tracking for skipped documents
+            skipped_timeouts = []
+            skipped_errors = []
+            batch_counter = 0
+            failed_batch_counter = 0
+
             # Collect results as they complete
             for future in as_completed(future_to_file):
                 file_path, bill_id, index = future_to_file[future]
                 try:
-                    result_dict, was_skipped, was_deleted, processing_time = future.result()
+                    # Add 2-minute timeout per document
+                    result_dict, was_skipped, was_deleted, processing_time = future.result(timeout=120)
 
                     if not was_skipped and not was_deleted and result_dict:
-                        results_data.append(result_dict)
-                        newly_processed_count += 1
+                        # Check if extraction was successful (is_invoice == True)
+                        is_invoice_value = result_dict.get('is_invoice')
+
+                        if is_invoice_value == True:
+                            # Successful extraction - add to main CSV
+                            results_data.append(result_dict)
+                            newly_processed_count += 1
+                            batch_counter += 1
+
+                            # Write incrementally to CSV every 100 successful bills
+                            if batch_counter >= 100:
+                                with csv_lock:
+                                    with open(csv_path, 'a', newline='', encoding='utf-8-sig') as csvfile:
+                                        fieldnames = ['bill_id', 'file_name', 'is_invoice', 'invoice_number', 'invoice_date',
+                                                     'service_description', 'service_period', 'line_items_summary',
+                                                     'total_amount', 'tax_amount', 'net_amount', 'currency', 'confidence_score',
+                                                     'processing_time_seconds', 'file_path']
+                                        writer = csv.DictWriter(csvfile, fieldnames=fieldnames)
+                                        writer.writerows(results_data[-batch_counter:])
+
+                                logger.info(f"Incremental save: Wrote {batch_counter} successful records to CSV (total: {newly_processed_count})")
+                                print(f"\n💾 Incremental save: {batch_counter} successful records written to CSV")
+                                batch_counter = 0
+
+                        elif is_invoice_value in ['FAILED', 'ERROR']:
+                            # Failed extraction - add to failed CSV
+                            failed_record = {
+                                'bill_id': result_dict.get('bill_id'),
+                                'file_name': result_dict.get('file_name'),
+                                'failure_reason': is_invoice_value,
+                                'error_details': result_dict.get('line_items_summary', ''),
+                                'processing_time_seconds': result_dict.get('processing_time_seconds'),
+                                'file_path': result_dict.get('file_path')
+                            }
+                            failed_data.append(failed_record)
+                            failed_count += 1
+                            failed_batch_counter += 1
+
+                            # Write failed records incrementally every 100 failures
+                            if failed_batch_counter >= 100:
+                                with csv_lock:
+                                    with open(failed_csv_path, 'a', newline='', encoding='utf-8-sig') as csvfile:
+                                        fieldnames = ['bill_id', 'file_name', 'failure_reason', 'error_details',
+                                                     'processing_time_seconds', 'file_path']
+                                        writer = csv.DictWriter(csvfile, fieldnames=fieldnames)
+                                        writer.writerows(failed_data[-failed_batch_counter:])
+
+                                logger.info(f"Incremental save: Wrote {failed_batch_counter} failed records to failed CSV (total: {failed_count})")
+                                failed_batch_counter = 0
+
+                except TimeoutError:
+                    # Document took longer than 2 minutes - skip it
+                    with console_lock:
+                        print(f"⏱️  [{index}/{len(invoice_files)}] TIMEOUT (>2 min) for Bill {bill_id}: {file_path.name}")
+                    logger.warning(f"TIMEOUT: Bill {bill_id}, File: {file_path.name} - Processing exceeded 120 seconds, skipping")
+                    skipped_timeouts.append((bill_id, file_path.name))
 
                 except Exception as exc:
+                    # Document had error during processing - skip it
                     with console_lock:
-                        print(f"❌ [{index}/{len(invoice_files)}] Exception for {file_path.name}: {exc}")
-                    logger.error(f"Exception in parallel processing for {file_path.name}: {exc}")
+                        print(f"❌ [{index}/{len(invoice_files)}] ERROR for Bill {bill_id}: {file_path.name} - {str(exc)}")
+                    logger.error(f"ERROR: Bill {bill_id}, File: {file_path.name} - {str(exc)}, skipping")
+                    skipped_errors.append((bill_id, file_path.name, str(exc)))
+
+            # Write any remaining successful records (if batch_counter < 100)
+            if batch_counter > 0:
+                with csv_lock:
+                    with open(csv_path, 'a', newline='', encoding='utf-8-sig') as csvfile:
+                        fieldnames = ['bill_id', 'file_name', 'is_invoice', 'invoice_number', 'invoice_date',
+                                     'service_description', 'service_period', 'line_items_summary',
+                                     'total_amount', 'tax_amount', 'net_amount', 'currency', 'confidence_score',
+                                     'processing_time_seconds', 'file_path']
+                        writer = csv.DictWriter(csvfile, fieldnames=fieldnames)
+                        writer.writerows(results_data[-batch_counter:])
+                logger.info(f"Final save: Wrote remaining {batch_counter} successful records to CSV")
+                print(f"\n💾 Final save: {batch_counter} remaining successful records written to CSV")
+
+            # Write any remaining failed records (if failed_batch_counter < 100)
+            if failed_batch_counter > 0:
+                with csv_lock:
+                    with open(failed_csv_path, 'a', newline='', encoding='utf-8-sig') as csvfile:
+                        fieldnames = ['bill_id', 'file_name', 'failure_reason', 'error_details',
+                                     'processing_time_seconds', 'file_path']
+                        writer = csv.DictWriter(csvfile, fieldnames=fieldnames)
+                        writer.writerows(failed_data[-failed_batch_counter:])
+                logger.info(f"Final save: Wrote remaining {failed_batch_counter} failed records to failed CSV")
+                print(f"\n💾 Final save: {failed_batch_counter} remaining failed records written to failed CSV")
 
         # Calculate and display total execution time
         total_execution_time = time.time() - script_start_time
@@ -375,43 +477,54 @@ def run_invoice_extraction(max_workers=3):
 
         # Calculate summary stats
         total_files_found = len(invoice_files)
-        skipped_count = total_files_found - newly_processed_count
+        already_processed_count = len([f for f in file_bill_pairs if (f[1], f[0].name) in processed_invoices])
+        timeout_count = len(skipped_timeouts)
+        error_count = len(skipped_errors)
 
-        # Write results to CSV only if there are new results
+        # Display summary
+        print("\n" + "=" * 80)
+        print(f"📊 PROCESSING SUMMARY")
+        print("=" * 80)
+        print(f"  Total files found: {total_files_found}")
+        print(f"  Already in Snowflake: {already_processed_count}")
+        print(f"  Successfully extracted (TRUE): {newly_processed_count}")
+        print(f"  Failed extractions (FAILED/ERROR): {failed_count}")
+        print(f"  Timeouts (>2 min): {timeout_count}")
+        print(f"  Errors: {error_count}")
+        print(f"  Parallel workers: {max_workers}")
+        print(f"  Total execution time: {minutes}m {seconds}s")
+        print("=" * 80)
+
+        # Log skipped timeouts
+        if skipped_timeouts:
+            print(f"\n⏱️  TIMEOUTS ({timeout_count} files exceeded 2-minute limit):")
+            for bill_id, file_name in skipped_timeouts:
+                print(f"   - Bill {bill_id}: {file_name}")
+            logger.warning(f"Timeouts: {timeout_count} files exceeded 120-second limit")
+
+        # Log skipped errors
+        if skipped_errors:
+            print(f"\n❌ ERRORS ({error_count} files failed to process):")
+            for bill_id, file_name, error_msg in skipped_errors:
+                print(f"   - Bill {bill_id}: {file_name}")
+                print(f"     Error: {error_msg[:100]}")  # Truncate long error messages
+            logger.warning(f"Errors: {error_count} files failed to process")
+
+        # Final status message
         if newly_processed_count > 0:
-            with open(csv_path, 'w', newline='', encoding='utf-8-sig') as csvfile:
-                fieldnames = ['bill_id', 'file_name', 'is_invoice', 'invoice_number', 'invoice_date',
-                             'service_description', 'service_period', 'line_items_summary',
-                             'total_amount', 'tax_amount', 'net_amount', 'currency', 'confidence_score',
-                             'processing_time_seconds', 'file_path']
-                writer = csv.DictWriter(csvfile, fieldnames=fieldnames)
-                writer.writeheader()
-                writer.writerows(results_data)
-
-            print("\n" + "=" * 60)
-            print(f"📊 Processing Summary:")
-            print(f"  Total files found: {total_files_found}")
-            print(f"  Already processed (skipped): {skipped_count}")
-            print(f"  Newly processed: {newly_processed_count}")
-            print(f"  Parallel workers: {max_workers}")
-            print(f"  Total execution time: {minutes}m {seconds}s")
-            print("=" * 60)
-            print(f"\n✓ Results saved to CSV: {csv_path.absolute()}")
+            print(f"\n✅ Successful extractions saved to: {csv_path.absolute()}")
             print(f"\n💡 Next step: Review the CSV and then upload to Snowflake using:")
             print(f"   python upload_to_snowflake.py")
-            logger.info(f"Summary: {total_files_found} files found, {skipped_count} skipped, {newly_processed_count} newly processed in {minutes}m {seconds}s")
 
-        else:
-            print("\n" + "=" * 60)
-            print(f"📊 Processing Summary:")
-            print(f"  Total files found: {total_files_found}")
-            print(f"  Already processed (skipped): {skipped_count}")
-            print(f"  Newly processed: {newly_processed_count}")
-            print(f"  Parallel workers: {max_workers}")
-            print(f"  Total execution time: {minutes}m {seconds}s")
-            print("=" * 60)
-            print(f"\n✓ All invoices already in Snowflake database")
-            logger.info(f"Summary: {total_files_found} files found, all already in Snowflake, completed in {minutes}m {seconds}s")
+        if failed_count > 0:
+            print(f"\n⚠️  Failed extractions saved to: {failed_csv_path.absolute()}")
+            print(f"   Review this file to understand why {failed_count} extractions failed")
+
+        logger.info(f"Summary: {total_files_found} files, {already_processed_count} already in DB, {newly_processed_count} successful, {failed_count} failed, {timeout_count} timeouts, {error_count} errors in {minutes}m {seconds}s")
+
+        if newly_processed_count == 0 and failed_count == 0:
+            print(f"\n✓ No new invoices to process")
+            logger.info(f"Summary: {total_files_found} files, all already in Snowflake, completed in {minutes}m {seconds}s")
 
         print("🎯 Test completed!")
         

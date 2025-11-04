@@ -71,16 +71,28 @@ def main():
 
         # Upload to Snowflake
         print(f"📤 Uploading {csv_path.name}...")
-        success = snowflake_client.upload_accrual_analysis_to_snowflake(str(csv_path))
+        result = snowflake_client.upload_accrual_analysis_to_snowflake(str(csv_path))
 
-        if success:
+        if result['success']:
+            print("\n✅ Upload complete!")
+            print(f"")
+            print(f"   📊 Summary:")
+            print(f"      • Total rows in CSV: {result['total_rows']}")
+            print(f"")
+            print(f"   📋 CURRENT Table (REPLACED):")
+            print(f"      • Table: ACCRUALS_AUTOMATION_ANALYSIS_RESULTS")
+            print(f"      • Inserted: {result['inserted_current']}")
+            print(f"")
+            print(f"   📚 HISTORY Table (APPENDED):")
+            print(f"      • Table: ACCRUALS_AUTOMATION_ANALYSIS_RESULTS_HISTORY")
+            print(f"      • Inserted: {result['inserted_history']}")
+            print(f"      • Skipped (duplicates): {result['skipped_history']}")
+
+            logger.info(f"Upload complete: {result['inserted_current']} to CURRENT, {result['inserted_history']} to HISTORY, {result['skipped_history']} duplicates skipped")
+
             print("\n" + "=" * 80)
-            print("✅ SUCCESS!")
+            print("🎉 Upload complete!")
             print("=" * 80)
-            print(f"   Uploaded {row_count} rows to Snowflake")
-            print(f"   Table: ACCRUALS_AUTOMATION_ANALYSIS_RESULTS")
-            print("=" * 80)
-            logger.info(f"Successfully uploaded {row_count} accrual analysis results to Snowflake")
         else:
             print("\n" + "=" * 80)
             print("❌ UPLOAD FAILED")

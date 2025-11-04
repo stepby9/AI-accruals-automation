@@ -29,11 +29,19 @@ You can also run it using START_AUTOMATION batch Windows batch file.
 - Supports: PDF, Excel, Word, images
 - Skips already-processed invoices automatically
 - Parallel processing (default: 3 workers)
+- **Resilient Processing**:
+  - 2-minute timeout per document (skips if exceeded)
+  - Continues processing even if some files fail
+  - Incremental CSV saving every 100 bills (no data loss if script crashes)
+  - Separate CSV for failed extractions with error details
 
 **3. Upload extracted invoices to Snowflake**
 - Uploads CSV results to Snowflake
 - Table: `ACCRUALS_AUTOMATION_EXTRACTED_INVOICES`
-- APPEND mode (doesn't replace existing data)
+- APPEND mode with duplicate checking (skips already-uploaded invoices)
+- Fast batch upload (10-100x faster than row-by-row)
+- Saves failed rows to separate CSV if any data type issues occur
+- Shows detailed summary: inserted, skipped, failed counts
 
 ### 🔹 Accrual Analysis
 
@@ -43,11 +51,18 @@ You can also run it using START_AUTOMATION batch Windows batch file.
 - Skips already-analyzed PO lines for that month
 - Uses GPT-4o for decision-making
 - Parallel processing (default: 3 workers)
+- **Resilient Processing**:
+  - 2-minute timeout per PO line (skips if exceeded)
+  - Continues processing even if some lines fail
+  - Incremental CSV saving every 100 lines (no data loss if script crashes)
 
 **5. Upload accrual analysis results to Snowflake**
-- Uploads CSV results to Snowflake
-- Table: `ACCRUALS_AUTOMATION_ANALYSIS_RESULTS`
-- APPEND mode (doesn't replace existing data)
+- Uploads CSV results to two tables:
+  - **CURRENT** (`ACCRUALS_AUTOMATION_ANALYSIS_RESULTS`): REPLACE mode - always shows latest analysis
+  - **HISTORY** (`ACCRUALS_AUTOMATION_ANALYSIS_RESULTS_HISTORY`): APPEND mode with duplicate checking based on (lookup_key + analysis_month)
+- Fast batch upload (10-100x faster than row-by-row)
+- Saves failed rows to separate CSV if any data type issues occur
+- Shows detailed summary for both tables
 
 ### 🔹 Google Drive Sync
 
@@ -232,10 +247,13 @@ python run_accrual_analysis.py --batch-size 50
 ### CSV Results (data/results/)
 
 ```
-accrual_analysis_results.csv          - Monthly accrual analysis
-invoice_extraction_results.csv        - Extracted invoice data
-gdrive_file_ids.csv                   - Google Drive file IDs and links
-failed_downloads_YYYYMMDD_HHMMSS.csv  - Failed bill downloads
+accrual_analysis_results.csv                    - Monthly accrual analysis
+invoice_extraction_results.csv                  - Extracted invoice data (successful only)
+gdrive_file_ids.csv                             - Google Drive file IDs and links
+failed_downloads_YYYYMMDD_HHMMSS.csv            - Failed bill downloads
+failed_invoice_extraction_YYYYMMDD_HHMMSS.csv   - Failed invoice extractions
+failed_upload_to_snowflake_YYYYMMDD_HHMMSS.csv  - Failed invoice uploads (data type issues)
+failed_accrual_upload_YYYYMMDD_HHMMSS.csv       - Failed accrual uploads (data type issues)
 ```
 
 ### Logs (logs/)
@@ -251,6 +269,15 @@ All logs include:
 - Message
 
 ## Snowflake Tables
+
+### NETSUITE SOURCE DATA
+```sql
+-- PO/PR data export from POPR Tableau dashboard and upload to Snowflake for analysis
+PSEDM_FINANCE_PROD.EDM_GTM_FPA.ACCRUALS_AUTOMATION_POPR_LIST_UPLOAD
+
+-- Bills data from Netsuite
+PSEDM_FINANCE_PROD.EDM_GTM_FPA.ACCRUALS_AUTOMATION_BILLS_DATA
+```
 
 ### Input Views (Read-Only)
 
@@ -275,11 +302,14 @@ This means all PO lines received by the Python application are already filtered 
 ### Output Tables
 
 ```sql
--- Extracted invoice data (APPEND mode)
+-- Extracted invoice data (APPEND mode with duplicate checking)
 PSEDM_FINANCE_PROD.EDM_GTM_FPA.ACCRUALS_AUTOMATION_EXTRACTED_INVOICES
 
--- Accrual analysis results (APPEND mode)
+-- Accrual analysis results - CURRENT (REPLACE mode - always latest)
 PSEDM_FINANCE_PROD.EDM_GTM_FPA.ACCRUALS_AUTOMATION_ANALYSIS_RESULTS
+
+-- Accrual analysis results - HISTORY (APPEND mode with duplicate checking by lookup_key + analysis_month)
+PSEDM_FINANCE_PROD.EDM_GTM_FPA.ACCRUALS_AUTOMATION_ANALYSIS_RESULTS_HISTORY
 
 -- Google Drive file IDs and links (REPLACE mode)
 PSEDM_FINANCE_PROD.EDM_GTM_FPA.ACCRUALS_AUTOMATION_FILE_GDRIVE_IDS

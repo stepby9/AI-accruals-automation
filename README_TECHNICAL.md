@@ -122,6 +122,15 @@ files = downloader.download_bill_invoices("26358814")
 - `upload_csv_to_snowflake(csv_path)` - Bulk insert invoice data
 - `upload_accrual_analysis_to_snowflake(csv_path)` - Bulk insert analysis
 
+### Snowflake NETSUITE SOURCE DATA
+```sql
+-- PO/PR data export from POPR Tableau dashboard and upload to Snowflake for analysis
+PSEDM_FINANCE_PROD.EDM_GTM_FPA.ACCRUALS_AUTOMATION_POPR_LIST_UPLOAD
+
+-- Bills data from Netsuite
+PSEDM_FINANCE_PROD.EDM_GTM_FPA.ACCRUALS_AUTOMATION_BILLS_DATA
+```
+
 **Snowflake Views (Input - Read-Only)**:
 ```sql
 PSEDM_FINANCE_PROD.EDM_GTM_FPA.ACCRUALS_AUTOMATION_BILLS_TO_DOWNLOAD
@@ -129,10 +138,19 @@ PSEDM_FINANCE_PROD.EDM_GTM_FPA.ACCRUALS_AUTOMATION_PO_ANALYSIS_INPUT
 PSEDM_FINANCE_PROD.EDM_GTM_FPA.ACCRUALS_AUTOMATION_RELATED_BILLS_FOR_ANALYSIS_INPUT
 ```
 
-**Snowflake Tables (Output - Append)**:
+**Snowflake Tables (Output)**:
 ```sql
+-- Invoice extraction results (APPEND with duplicate checking)
 PSEDM_FINANCE_PROD.EDM_GTM_FPA.ACCRUALS_AUTOMATION_EXTRACTED_INVOICES
+
+-- Accrual analysis - CURRENT table (REPLACE mode)
 PSEDM_FINANCE_PROD.EDM_GTM_FPA.ACCRUALS_AUTOMATION_ANALYSIS_RESULTS
+
+-- Accrual analysis - HISTORY table (APPEND with duplicate checking)
+PSEDM_FINANCE_PROD.EDM_GTM_FPA.ACCRUALS_AUTOMATION_ANALYSIS_RESULTS_HISTORY
+
+-- Google Drive file IDs (REPLACE mode)
+PSEDM_FINANCE_PROD.EDM_GTM_FPA.ACCRUALS_AUTOMATION_FILE_GDRIVE_IDS
 ```
 
 **Important**: Input views pre-filter data:
@@ -335,21 +353,41 @@ python run_invoice_download.py --test-connection  # Test only
 3. Filter to only new bills
 4. Ask user for worker count (default: 3)
 5. Process bills in parallel using ThreadPoolExecutor:
-   - For each bill:
+   - For each bill (with 2-minute timeout):
      - Read invoice files
      - Call GPT-4o vision API
      - Extract structured data
      - Track tokens/time
-6. Save results to CSV (invoice_extraction_results.csv)
+   - Separate successful vs. failed extractions
+   - Save incrementally every 100 bills
+6. Save results to two CSVs:
+   - invoice_extraction_results.csv (successful only)
+   - failed_invoice_extraction_{timestamp}.csv (failures with error details)
 7. Print summary statistics
 ```
+
+**Resilient Processing Features**:
+- **2-minute timeout per document**: Skips documents that take too long
+- **Error handling**: Continues processing even if some bills fail
+- **Incremental CSV saving**: Writes every 100 successful bills to prevent data loss
+- **Separate failure tracking**: Failed extractions saved to timestamped CSV
+- **Two output streams**: Successful extractions and failures kept separate
 
 **Parallel Processing**:
 ```python
 with ThreadPoolExecutor(max_workers=3) as executor:
     futures = [executor.submit(process_bill, bill_id) for bill_id in bills]
     for future in as_completed(futures):
-        result = future.result()
+        try:
+            result = future.result(timeout=120)  # 2-minute timeout
+            if result['is_invoice'] == True:
+                successful_results.append(result)
+            elif result['is_invoice'] in ['FAILED', 'ERROR']:
+                failed_results.append(result)
+        except TimeoutError:
+            # Log timeout and continue
+        except Exception as e:
+            # Log error and continue
 ```
 
 **Usage**:
@@ -359,7 +397,9 @@ python run_invoice_extraction.py --workers 10 # 10 parallel workers
 python run_invoice_extraction.py 26358814     # Single bill
 ```
 
-**Output**: `invoice_extraction_results.csv` in CSV_RESULTS_DIR
+**Outputs**:
+- `invoice_extraction_results.csv` (successful extractions only)
+- `failed_invoice_extraction_{timestamp}.csv` (failures with error reasons)
 
 ---
 
@@ -376,15 +416,22 @@ python run_invoice_extraction.py 26358814     # Single bill
 5. Get related bills for each PO line
 6. Ask user for worker count (default: 3)
 7. Process PO lines in parallel using ThreadPoolExecutor:
-   - For each PO line:
+   - For each PO line (with 2-minute timeout):
      - Get related bills data
      - Get invoice extractions for those bills
      - Call GPT-4o API with all context
      - Parse AI decision
      - Track tokens/time
+   - Save incrementally every 100 lines
 8. Save results to CSV (accrual_analysis_results.csv)
 9. Print summary statistics
 ```
+
+**Resilient Processing Features**:
+- **2-minute timeout per PO line**: Skips PO lines that take too long
+- **Error handling**: Continues processing even if some lines fail
+- **Incremental CSV saving**: Writes every 100 PO lines to prevent data loss
+- **Two processing modes**: Standard mode (<2,000 POs) and batch mode (≥2,000 POs)
 
 **Incremental Processing**:
 - Checks Snowflake table for PO lines already analyzed for the selected month
@@ -396,6 +443,7 @@ python run_invoice_extraction.py 26358814     # Single bill
 python run_accrual_analysis.py                   # Interactive month selection
 python run_accrual_analysis.py --month "Oct 2025"  # Specific month
 python run_accrual_analysis.py --workers 10      # 10 parallel workers
+python run_accrual_analysis.py --force-batch     # Force batch mode
 ```
 
 **Output**: `accrual_analysis_results.csv` in CSV_RESULTS_DIR
@@ -404,33 +452,62 @@ python run_accrual_analysis.py --workers 10      # 10 parallel workers
 
 ### 4. Upload Scripts
 
-**Purpose**: Upload CSV results to Snowflake tables.
+**Purpose**: Upload CSV results to Snowflake tables with fast batch inserts and duplicate checking.
 
-**upload_to_snowflake.py**:
+**upload_to_snowflake.py** (Invoice Extraction Upload):
 ```python
 1. Read invoice_extraction_results.csv
 2. Count rows
 3. Ask user for confirmation
 4. Connect to Snowflake
-5. Bulk INSERT into ACCRUALS_AUTOMATION_EXTRACTED_INVOICES
-6. APPEND mode (doesn't replace existing data)
+5. Check for existing (bill_id, file_name) pairs
+6. Filter out duplicates
+7. Batch INSERT new records using executemany()
+8. APPEND mode with duplicate checking
+9. Save failed rows to CSV if data type issues occur
+10. Show detailed summary (inserted, skipped, failed)
 ```
 
-**upload_accrual_analysis_to_snowflake.py**:
+**Key Features**:
+- **Fast batch insert**: Uses `executemany()` for 10-100x speed improvement
+- **Duplicate checking**: Based on (bill_id, file_name) combination
+- **Safe type conversion**: Handles empty strings and invalid values
+- **Failed row tracking**: Saves problematic rows to `failed_upload_to_snowflake_{timestamp}.csv`
+- **Detailed reporting**: Shows counts for inserted, skipped, and failed rows
+
+**upload_accrual_analysis_to_snowflake.py** (Accrual Analysis Upload):
 ```python
 1. Read accrual_analysis_results.csv
 2. Count rows
 3. Ask user for confirmation
 4. Connect to Snowflake
-5. Bulk INSERT into ACCRUALS_AUTOMATION_ANALYSIS_RESULTS
-6. APPEND mode (doesn't replace existing data)
+5. STEP 1: REPLACE mode for CURRENT table
+   - TRUNCATE ACCRUALS_AUTOMATION_ANALYSIS_RESULTS
+   - Batch INSERT all rows
+6. STEP 2: APPEND mode for HISTORY table
+   - Check for existing (lookup_key, analysis_month) pairs
+   - Filter out duplicates
+   - Batch INSERT new records into ACCRUALS_AUTOMATION_ANALYSIS_RESULTS_HISTORY
+7. Show detailed summary for both tables
 ```
+
+**Key Features**:
+- **Two-table strategy**: CURRENT (always latest) + HISTORY (track changes over time)
+- **Fast batch insert**: Uses `executemany()` for both tables
+- **Smart duplicate checking**: Based on (lookup_key, analysis_month) for HISTORY table
+- **Safe type conversion**: Handles empty strings and invalid values
+- **Detailed reporting**: Shows counts for each table separately
 
 **Usage**:
 ```bash
 python upload_to_snowflake.py
 python upload_accrual_analysis_to_snowflake.py
 ```
+
+**Performance**:
+- Before: ~1 minute per 100 rows (row-by-row inserts)
+- After: ~2-3 seconds per 100 rows (batch inserts)
+- **10-100x faster** depending on dataset size
 
 ---
 

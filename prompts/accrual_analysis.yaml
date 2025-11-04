@@ -73,7 +73,7 @@ system_prompt: |
   IMPORTANT:
   - If service period from invoice shows the service was for the current analysis month, check if it was billed
   - If not billed yet, accrue the amount
-  - If already billed, but calendar_period > current month, accrue the billed amount
+  - If already billed, but calendar_period > current month, accrue the billed amount and explain that bill was posted in {calendar_period}, and there is mismatch between service period and posting period
   - If already billed in the correct period (calendar_period <= current month), no accrual needed
   - If you are not sure if an accrual is needed or not, set needs_accrual to false and explain that it needs to be manually checked
 
