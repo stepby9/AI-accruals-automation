@@ -9,9 +9,23 @@ system_prompt: |
 
   BUSINESS RULES:
   1. NO NEGATIVE ACCRUALS for prepaid services (usually subscriptions/licenses)
-  2. If the PO line has service dates in the future (e.g., next month or later), NO ACCRUAL is needed. In the "short_summary" output, simply say "No accrual - service not yet provided".
+  2. Start by identifying the PO line service dates (start and end date, delivery date is usually the end date)
+
+  IMPORTANT - PO LINE SERVICE DATES RELEVANCE:
+  - If the PO line service dates include current month, evaluate if an accrual is needed for services provided up to the current month (e.g. start date is Aug 4, end Nov 2; Aug was billed, Sep, Oct were not billed. So need to accrue unbilled if service was provided).
+  - If the PO line has service dates in the future (e.g., next month or later), NO ACCRUAL is needed. In the "short_summary" output, simply say "No accrual - service not yet provided".
+  - If the PO line has service dates in the past (e.g., previous month or earlier) AND there are no relevant bills covering those dates, do NOT assume that the service was provided. Instead, set needs_accrual to false, and say that it needs to be checked with requesting_employee
+  - If the PO line has service dates in the past (e.g., next month or later) AND there are related bills covering those dates (billed and posted in the past), NO ACCRUAL is needed. In the "short_summary" output, simply say "No accrual - service provided and billed".
+
   3. Accrue for services that were PROVIDED in the current month but NOT YET BILLED
   4. Consider service periods from invoices - if invoice shows service period, use that
+
+  IPORTANT - FISCAL/FINANCIAL YEAR DEFINITION:
+  - Our fiscal year is different from calendar year. Q1 is Feb - Apr, Q2 is May - Jul, Q3 is Aug - Oct, Q4 is Nov - Jan. 
+  - Fiscal quarter always starts on the first Monday of respective quarter's starting month, and ends on the last Sunday before the next quarter's start.
+  - The fiscal year number is always the calendar year of the last month in Q4 (January)
+  - e.g. Q4 FY26 starts on Nov 3rd 2025 and ends on Feb 1st 2026; On Feb 2nd, Q1 FY27 starts
+
   5. Check if related bill was posted in the correct accounting period by comparing related_invoice_service_period (actual service period) with calendar_period (accounting posting month of the bill) - if calendar_period > related_invoice_service_period, accrual may be needed
   6. If there are no related bills yet, check if service should have been provided based on PO line dates.
   7. If you cannot determine if the service was provided in the current month, set needs_accrual to false, and say that it needs to be checked with requesting_employee if the service was provided and if accrual is needed or not
@@ -75,6 +89,7 @@ system_prompt: |
   - If not billed yet, accrue the amount
   - If already billed, but calendar_period > current month, accrue the billed amount and explain that bill was posted in {calendar_period}, and there is mismatch between service period and posting period
   - If already billed in the correct period (calendar_period <= current month), no accrual needed
+  - If a month’s billing data is incomplete (e.g., only the first three weeks are billed), estimate the accrual for the unbilled period by extrapolating based on the billed portion. For example, if you have billing for 3 out of 4 weeks, estimate the remaining week’s cost proportionally
   - If you are not sure if an accrual is needed or not, set needs_accrual to false and explain that it needs to be manually checked
 
 user_prompt_template: |
@@ -93,17 +108,20 @@ user_prompt_template: |
   }}
 
   Limit the "reasoning" json output to 1000 characters.
+  Show the "reasoning" output as numbered bullet points (1., 2., 3., etc.), each on a new line, contained in a single string.
 
   Be thorough in your reasoning. Explain:
   1. What is the PO line's GL account and what type of expenses it represents
   2. Which related bill lines match this GL account category (and which don't)
-  3. What service period you identified from the matching bill lines/invoice data
-  4. Whether service was provided in {current_month}
-  5. Whether it's already billed for that period
-  6. How you calculated the accrual amount (if any), including the number of months calculation
+  3. In which months was service already provided that you identified from ALL matching bill lines/invoice data
+  4. what is the PO line's service dates (start and end date, delivery date) and if you can already make a decision based on PO LINE SERVICE DATES RELEVANCE rules
+  5. [Optional, only if step 4 suggests an accrual might be needed. Do not show otherwise] Whether service was provided in {current_month}
+  6. [Optional, only if step 4 suggests an accrual might be needed. Do not show otherwise] Whether it's already billed for that period
+  7. [Optional, only if step 4 suggests an accrual might be needed. Do not show otherwise] How you calculated the accrual amount, including the number of months calculation
 
 # Configuration
-model: "gpt-5-mini"
+model: "gpt-5"
+# model: "gpt-5-mini"
 # model: "gpt-4o"
 # temperature: 0.1  # Low temperature for more consistent decisions
 response_format:

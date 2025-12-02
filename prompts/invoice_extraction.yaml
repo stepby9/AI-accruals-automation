@@ -25,7 +25,7 @@ user_prompt_template: |
       "invoice_number": "string - invoice number or null if not found",
       "invoice_date": "YYYY-MM-DD or null if not found",
       "service_description": "string - invoice subject or brief description of services/products/line items or null if unclear",
-      "service_period": "string - service period as text (e.g. when the service was provided, can be name of month, dates, start/from date to end/to date, can be included in the file name,e.g. 'January 2025', 'Q1 2024', '2024-2025', '2025.07') or null if not found",
+      "service_period": "string - service period as text (e.g. when the service was provided, can be name of month, dates, start/from date to end/to date, sometimes also included in the file name,e.g. 'January 2025', 'Q1 2024', '2024-2025', '2025.07') or null if not found",
       "line_items": [
           {{
               "description": "string - line item description",
@@ -53,6 +53,11 @@ user_prompt_template: |
   6. If amounts are shown without currency symbols, extract the number but set currency to null unless currency is explicitly stated elsewhere in the document
   7. If dates are in non-standard formats, only convert if you can definitively determine the correct date from context within the document
   8. For service_period, if it is not explicitly stated, see if it is part of the file name, or if there is start date and end date mentioned, and take them as service period, otherwise set to null
+
+  IMPORTANT - vendor "Magnit":
+  - For worker invoices from vendor "Magnit", service period is usually shown under "Earnings E/D". This represents the last day of the week service was provided in.
+  - e.g. '11/2/2025' in the "Earnings E/D" column means the service was provided during the week of 10/27/2025 to 11/2/2025
+
   9. If the invoice is in a foreign language, translate it to English but ONLY translate text that is clearly visible
   10. For confidence_score, heavily penalize any extraction that required inference or assumption
   11. For line_items, extract ONLY non-tax service/product line items. DO NOT include tax lines in the line_items array. If you see items labeled "消費税" (consumption tax), "Tax 10%", "VAT", "GST" - those are tax items and should be EXCLUDED from line_items and instead added to tax_amount.
@@ -79,10 +84,10 @@ user_prompt_template: |
 
 # Configuration
 #gpt-4o
-# model: "gpt-5"
-model: "gpt-4o"  # GPT-4o model for enhanced vision capabilities
-# max_tokens: 2048
-temperature: 0.1
+model: "gpt-5"
+# model: "gpt-4o"  # GPT-4o model for enhanced vision capabilities
+#max_tokens: 2048
+# temperature: 0.1
 
 #gpt-5
 # model: "gpt-5"  # Latest GPT-5 model for best performance  
