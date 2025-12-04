@@ -407,16 +407,22 @@ class SnowflakeDataClient:
             logger.error(f"Error fetching processed invoices from Snowflake: {str(e)}")
             return set()
 
-    def upload_csv_to_snowflake(self, csv_file_path: str) -> bool:
+    def upload_csv_to_snowflake(self, csv_file_path: str) -> dict:
         """
         APPEND CSV file to Snowflake table ACCRUALS_AUTOMATION_EXTRACTED_INVOICES
-        (Does not replace existing data, only adds new records)
+        (Does not replace existing data, only adds new records that don't already exist)
 
         Args:
             csv_file_path: Path to CSV file with NEW invoice extraction results
 
         Returns:
-            True if upload successful, False otherwise
+            Dict with upload results: {
+                'success': bool,
+                'total_rows': int,
+                'inserted': int,
+                'skipped': int,
+                'failed': int
+            }
         """
         try:
             import csv as csv_module
@@ -431,13 +437,42 @@ class SnowflakeDataClient:
                     reader = csv_module.DictReader(csvfile)
                     rows = list(reader)
 
+                total_rows = len(rows)
+
                 if not rows:
                     logger.info("No rows to upload (CSV is empty)")
-                    return True
+                    return {'success': True, 'total_rows': 0, 'inserted': 0, 'skipped': 0, 'failed': 0}
 
                 # Debug: print first row keys to verify column names
                 logger.info(f"CSV columns: {list(rows[0].keys())}")
-                logger.info(f"Inserting {len(rows)} rows into ACCRUALS_AUTOMATION_EXTRACTED_INVOICES table")
+                logger.info(f"Checking {total_rows} rows for duplicates before uploading...")
+
+                # Get existing (bill_id, file_name) pairs from table
+                logger.info("Fetching existing records from Snowflake...")
+                existing_query = """
+                    SELECT bill_id, file_name
+                    FROM PSEDM_FINANCE_PROD.EDM_GTM_FPA.ACCRUALS_AUTOMATION_EXTRACTED_INVOICES
+                """
+                cursor.execute(existing_query)
+                existing_records = {(str(row[0]), str(row[1])) for row in cursor.fetchall()}
+                logger.info(f"Found {len(existing_records)} existing records in table")
+
+                # Filter out rows that already exist
+                rows_to_insert = []
+                skipped_count = 0
+                for row in rows:
+                    record_key = (row['bill_id'], row['file_name'])
+                    if record_key not in existing_records:
+                        rows_to_insert.append(row)
+                    else:
+                        skipped_count += 1
+
+                logger.info(f"Skipping {skipped_count} rows that already exist")
+                logger.info(f"Inserting {len(rows_to_insert)} new rows into ACCRUALS_AUTOMATION_EXTRACTED_INVOICES table")
+
+                if not rows_to_insert:
+                    logger.info("No new rows to insert (all records already exist)")
+                    return {'success': True, 'total_rows': total_rows, 'inserted': 0, 'skipped': skipped_count, 'failed': 0}
 
                 # Prepare insert query
                 insert_query = """
@@ -449,50 +484,153 @@ class SnowflakeDataClient:
                     VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 """
 
-                # Insert each row
-                for row in rows:
+                # Helper function to safely convert to float
+                def safe_float(value):
+                    """Convert to float, return None if empty or invalid"""
+                    if not value or str(value).strip() == '':
+                        return None
+                    try:
+                        return float(value)
+                    except (ValueError, TypeError):
+                        return None
+
+                # Helper function to safely convert to boolean
+                def safe_bool(value):
+                    """Convert to boolean, handling FAILED/ERROR cases"""
+                    if not value:
+                        return None
+                    value_lower = str(value).lower().strip()
+                    if value_lower == 'true':
+                        return True
+                    elif value_lower == 'false':
+                        return False
+                    else:
+                        # For FAILED/ERROR cases, treat as False
+                        return False
+
+                # Prepare all rows for batch insert
+                rows_to_insert_prepared = []
+
+                for row in rows_to_insert:
                     # Strip leading single quote from service_period if present (Excel text formatting)
                     service_period = row['service_period'] if row['service_period'] else None
                     if service_period and service_period.startswith("'"):
                         service_period = service_period[1:]
 
-                    cursor.execute(insert_query, (
+                    rows_to_insert_prepared.append((
                         row['bill_id'],
                         row['file_name'],
-                        row['is_invoice'].lower() == 'true',  # Convert to boolean
+                        safe_bool(row['is_invoice']),
                         row['invoice_number'] if row['invoice_number'] else None,
                         row['invoice_date'] if row['invoice_date'] else None,
                         row['service_description'] if row['service_description'] else None,
                         service_period,
                         row['line_items_summary'] if row['line_items_summary'] else None,
-                        float(row['total_amount']) if row['total_amount'] else None,
-                        float(row['tax_amount']) if row['tax_amount'] else None,
-                        float(row['net_amount']) if row['net_amount'] else None,
+                        safe_float(row['total_amount']),
+                        safe_float(row['tax_amount']),
+                        safe_float(row['net_amount']),
                         row['currency'] if row['currency'] else None,
-                        float(row['confidence_score']) if row['confidence_score'] else None,
-                        float(row['processing_time_seconds']) if row['processing_time_seconds'] else None,
+                        safe_float(row['confidence_score']),
+                        safe_float(row['processing_time_seconds']),
                         row['file_path'] if row['file_path'] else None
                     ))
 
-                conn.commit()
+                # Use executemany for batch insert (much faster!)
+                logger.info(f"Batch inserting {len(rows_to_insert_prepared)} rows...")
+                failed_rows_data = []  # Track failed rows for CSV export
 
-                logger.info(f"Successfully inserted {len(rows)} rows into Snowflake")
-                return True
+                try:
+                    cursor.executemany(insert_query, rows_to_insert_prepared)
+                    conn.commit()
+                    successful_inserts = len(rows_to_insert_prepared)
+                    failed_inserts = 0
+                    logger.info(f"Upload complete: {successful_inserts} inserted successfully, {skipped_count} duplicates skipped")
+                except Exception as batch_error:
+                    logger.error(f"Batch insert failed: {str(batch_error)}")
+                    logger.info("Falling back to row-by-row insert to identify problematic rows...")
+
+                    # Fallback: Insert row by row to identify which ones fail
+                    successful_inserts = 0
+                    failed_inserts = 0
+
+                    for idx, (row_data, original_row) in enumerate(zip(rows_to_insert_prepared, rows_to_insert), 1):
+                        try:
+                            cursor.execute(insert_query, row_data)
+                            successful_inserts += 1
+
+                            # Commit every 100 rows
+                            if idx % 100 == 0:
+                                conn.commit()
+                                logger.info(f"Progress: {idx}/{len(rows_to_insert_prepared)} rows inserted...")
+                        except Exception as row_error:
+                            failed_inserts += 1
+                            bill_id = row_data[0]
+                            file_name = row_data[1]
+                            error_msg = str(row_error)
+                            logger.error(f"Failed to insert row {idx} (Bill: {bill_id}, File: {file_name}): {error_msg}")
+
+                            # Track failed row with all original data and error
+                            failed_row = original_row.copy()
+                            failed_row['error_reason'] = error_msg
+                            failed_rows_data.append(failed_row)
+
+                    # Final commit for remaining rows
+                    conn.commit()
+                    logger.info(f"Row-by-row insert complete: {successful_inserts} inserted successfully, {failed_inserts} failed")
+
+                # Save failed rows to CSV if any
+                if failed_rows_data:
+                    from datetime import datetime
+                    import os
+                    csv_dir = os.path.dirname(csv_file_path)
+                    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+                    failed_csv_path = os.path.join(csv_dir, f"failed_upload_to_snowflake_{timestamp}.csv")
+
+                    with open(failed_csv_path, 'w', newline='', encoding='utf-8-sig') as csvfile:
+                        fieldnames = list(failed_rows_data[0].keys())
+                        writer = csv_module.DictWriter(csvfile, fieldnames=fieldnames)
+                        writer.writeheader()
+                        writer.writerows(failed_rows_data)
+
+                    logger.info(f"Saved {len(failed_rows_data)} failed rows to: {failed_csv_path}")
+                    print(f"\n⚠️  Failed rows saved to: {failed_csv_path}")
+
+                return {
+                    'success': True,
+                    'total_rows': total_rows,
+                    'inserted': successful_inserts,
+                    'skipped': skipped_count,
+                    'failed': failed_inserts
+                }
 
         except Exception as e:
             logger.error(f"Error uploading CSV to Snowflake: {str(e)}")
-            return False
+            return {
+                'success': False,
+                'total_rows': 0,
+                'inserted': 0,
+                'skipped': 0,
+                'failed': 0
+            }
 
-    def upload_accrual_analysis_to_snowflake(self, csv_file_path: str) -> bool:
+    def upload_accrual_analysis_to_snowflake(self, csv_file_path: str) -> dict:
         """
-        APPEND accrual analysis CSV to Snowflake table ACCRUALS_AUTOMATION_ANALYSIS_RESULTS
-        (Does not replace existing data, only adds new records)
+        Upload accrual analysis CSV to Snowflake:
+        1. ACCRUALS_AUTOMATION_ANALYSIS_RESULTS - REPLACE all data
+        2. ACCRUALS_AUTOMATION_ANALYSIS_RESULTS_HISTORY - APPEND with duplicate checking
 
         Args:
             csv_file_path: Path to CSV file with accrual analysis results
 
         Returns:
-            True if upload successful, False otherwise
+            Dict with upload results: {
+                'success': bool,
+                'total_rows': int,
+                'inserted_current': int,
+                'inserted_history': int,
+                'skipped_history': int,
+                'failed': int
+            }
         """
         try:
             import csv as csv_module
@@ -507,13 +645,23 @@ class SnowflakeDataClient:
                     reader = csv_module.DictReader(csvfile)
                     rows = list(reader)
 
+                total_rows = len(rows)
+
                 if not rows:
                     logger.info("No rows to upload (CSV is empty)")
-                    return True
+                    return {'success': True, 'total_rows': 0, 'inserted_current': 0, 'inserted_history': 0, 'skipped_history': 0, 'failed': 0}
 
                 # Debug: print first row keys to verify column names
                 logger.info(f"CSV columns: {list(rows[0].keys())}")
-                logger.info(f"Inserting {len(rows)} rows into ACCRUALS_AUTOMATION_ANALYSIS_RESULTS table")
+                logger.info(f"Processing {total_rows} rows for upload...")
+
+                # ===== PART 1: Upload to CURRENT table (REPLACE) =====
+                logger.info("Step 1: REPLACING data in ACCRUALS_AUTOMATION_ANALYSIS_RESULTS table...")
+
+                # Truncate current table
+                truncate_query = "TRUNCATE TABLE PSEDM_FINANCE_PROD.EDM_GTM_FPA.ACCRUALS_AUTOMATION_ANALYSIS_RESULTS"
+                cursor.execute(truncate_query)
+                logger.info("Truncated ACCRUALS_AUTOMATION_ANALYSIS_RESULTS table")
 
                 # Prepare insert query
                 insert_query = """
@@ -525,40 +673,196 @@ class SnowflakeDataClient:
                     VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 """
 
-                # Insert each row
+                # Helper functions for safe conversion
+                def safe_float(value):
+                    if not value or str(value).strip() == '':
+                        return None
+                    try:
+                        return float(value)
+                    except (ValueError, TypeError):
+                        return None
+
+                def safe_bool(value):
+                    if not value:
+                        return None
+                    return str(value).lower().strip() == 'true'
+
+                # Prepare all rows for batch insert
+                rows_prepared = []
                 for row in rows:
                     # Strip leading single quote from analysis_month if present (Excel text formatting)
                     analysis_month = row['analysis_month'] if row['analysis_month'] else None
                     if analysis_month and analysis_month.startswith("'"):
                         analysis_month = analysis_month[1:]
 
-                    cursor.execute(insert_query, (
+                    rows_prepared.append((
                         row['lookup_key'] if row['lookup_key'] else None,
                         row['po_number'] if row['po_number'] else None,
                         row['vendor_name'] if row['vendor_name'] else None,
                         row['gl_account'] if row['gl_account'] else None,
                         row['description'] if row['description'] else None,
-                        float(row['total_amount']) if row['total_amount'] else None,
-                        float(row['billed_amount']) if row['billed_amount'] else None,
-                        float(row['unbilled_amount']) if row['unbilled_amount'] else None,
+                        safe_float(row['total_amount']),
+                        safe_float(row['billed_amount']),
+                        safe_float(row['unbilled_amount']),
                         row['currency'] if row['currency'] else None,
-                        row['needs_accrual'].lower() == 'true',  # Convert to boolean
-                        float(row['accrual_amount']) if row['accrual_amount'] else None,
+                        safe_bool(row['needs_accrual']),
+                        safe_float(row['accrual_amount']),
                         row['short_summary'] if row['short_summary'] else None,
                         row['reasoning'] if row['reasoning'] else None,
-                        float(row['confidence_score']) if row['confidence_score'] else None,
+                        safe_float(row['confidence_score']),
                         analysis_month,
                         row['analyzed_at'] if row['analyzed_at'] else None
                     ))
 
+                # Insert all rows into CURRENT table (already truncated)
+                cursor.executemany(insert_query, rows_prepared)
                 conn.commit()
+                inserted_current = len(rows_prepared)
+                logger.info(f"Inserted {inserted_current} rows into ACCRUALS_AUTOMATION_ANALYSIS_RESULTS")
+                print(f"✅ Step 1 complete: {inserted_current} rows inserted into CURRENT table")
 
-                logger.info(f"Successfully inserted {len(rows)} rows into Snowflake")
-                return True
+                # ===== PART 2: Upload to HISTORY table (APPEND with duplicate checking) =====
+                logger.info("Step 2: APPENDING to ACCRUALS_AUTOMATION_ANALYSIS_RESULTS_HISTORY table...")
+
+                # Get existing (lookup_key, analysis_month) pairs from HISTORY table
+                history_query = """
+                    SELECT LOOKUP_KEY, ANALYSIS_MONTH
+                    FROM PSEDM_FINANCE_PROD.EDM_GTM_FPA.ACCRUALS_AUTOMATION_ANALYSIS_RESULTS_HISTORY
+                """
+                cursor.execute(history_query)
+                existing_history = {(str(row[0]), str(row[1])) for row in cursor.fetchall() if row[0] and row[1]}
+                logger.info(f"Found {len(existing_history)} existing records in HISTORY table")
+
+                # Filter out duplicates for HISTORY table
+                rows_to_insert_history = []
+                skipped_history = 0
+                for row, row_data in zip(rows, rows_prepared):
+                    lookup_key = row.get('lookup_key')
+                    analysis_month = row.get('analysis_month', '')
+                    if analysis_month and analysis_month.startswith("'"):
+                        analysis_month = analysis_month[1:]
+
+                    record_key = (lookup_key, analysis_month)
+                    if lookup_key and analysis_month and record_key not in existing_history:
+                        rows_to_insert_history.append(row_data)
+                    else:
+                        skipped_history += 1
+
+                logger.info(f"Skipping {skipped_history} duplicates, inserting {len(rows_to_insert_history)} new rows to HISTORY")
+
+                # Insert into HISTORY table
+                inserted_history = 0
+                if rows_to_insert_history:
+                    history_insert_query = """
+                        INSERT INTO PSEDM_FINANCE_PROD.EDM_GTM_FPA.ACCRUALS_AUTOMATION_ANALYSIS_RESULTS_HISTORY
+                        (lookup_key, po_number, vendor_name, gl_account, description,
+                         total_amount, billed_amount, unbilled_amount, currency,
+                         needs_accrual, accrual_amount, short_summary, reasoning, confidence_score,
+                         analysis_month, analyzed_at)
+                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    """
+                    cursor.executemany(history_insert_query, rows_to_insert_history)
+                    conn.commit()
+                    inserted_history = len(rows_to_insert_history)
+                    logger.info(f"Inserted {inserted_history} rows into ACCRUALS_AUTOMATION_ANALYSIS_RESULTS_HISTORY")
+
+                print(f"✅ Step 2 complete: {inserted_history} rows inserted into HISTORY table ({skipped_history} duplicates skipped)")
+
+                return {
+                    'success': True,
+                    'total_rows': total_rows,
+                    'inserted_current': inserted_current,
+                    'inserted_history': inserted_history,
+                    'skipped_history': skipped_history,
+                    'failed': 0
+                }
 
         except Exception as e:
             logger.error(f"Error uploading accrual analysis CSV to Snowflake: {str(e)}")
-            return False
+            return {
+                'success': False,
+                'total_rows': 0,
+                'inserted_current': 0,
+                'inserted_history': 0,
+                'skipped_history': 0,
+                'failed': 0
+            }
+
+    def get_po_count(self) -> int:
+        """
+        Get count of PO lines in the analysis view (lightweight query)
+
+        Returns:
+            Total number of PO lines available for analysis
+        """
+        try:
+            with self._get_connection() as conn:
+                cursor = conn.cursor()
+
+                query = """
+                    SELECT COUNT(*) as count
+                    FROM PSEDM_FINANCE_PROD.EDM_GTM_FPA.ACCRUALS_AUTOMATION_PO_ANALYSIS_INPUT
+                """
+
+                cursor.execute(query)
+                result = cursor.fetchone()
+                count = result[0] if result else 0
+
+                logger.info(f"PO count in Snowflake view: {count}")
+                return count
+
+        except Exception as e:
+            logger.error(f"Error fetching PO count: {str(e)}")
+            return 0
+
+    def get_po_lines_batch(self, limit: int, offset: int) -> List[Dict]:
+        """
+        Get a batch of PO lines using LIMIT and OFFSET for memory-efficient processing
+
+        Args:
+            limit: Number of rows to fetch
+            offset: Number of rows to skip
+
+        Returns:
+            List of dicts with PO line data for this batch
+        """
+        try:
+            with self._get_connection() as conn:
+                cursor = conn.cursor(DictCursor)
+
+                query = """
+                    SELECT
+                        LOOKUP_KEY,
+                        PO_NUMBER,
+                        "Vendor Name" as vendor_name,
+                        GL_ACCOUNT_NAME,
+                        "Start Date" as start_date,
+                        "End Date" as end_date,
+                        "Vendor Delivery Date" as vendor_delivery_date,
+                        REQUESTING_EMPLOYEE,
+                        MEMO,
+                        NOTES_TO_PROCUREMENT,
+                        DESCRIPTION,
+                        FOREIGN_CURRENCY,
+                        "Total Amount - Foreign Currency" as total_amount_foreign,
+                        "Billed Amount- Foreign Currency" as billed_amount_foreign,
+                        "Unbilled Amount - Foreign Currency" as unbilled_amount_foreign
+                    FROM PSEDM_FINANCE_PROD.EDM_GTM_FPA.ACCRUALS_AUTOMATION_PO_ANALYSIS_INPUT
+                    ORDER BY LOOKUP_KEY
+                    LIMIT %s OFFSET %s
+                """
+
+                cursor.execute(query, (limit, offset))
+                rows = cursor.fetchall()
+
+                po_lines = [dict(row) for row in rows]
+
+                logger.info(f"Loaded batch of {len(po_lines)} PO lines (offset {offset}) from Snowflake")
+                return po_lines
+
+        except Exception as e:
+            logger.error(f"Error fetching PO lines batch: {str(e)}")
+            return []
 
     def get_po_lines_for_accrual_analysis(self) -> List[Dict]:
         """
@@ -590,6 +894,7 @@ class SnowflakeDataClient:
                         "Billed Amount- Foreign Currency" as billed_amount_foreign,
                         "Unbilled Amount - Foreign Currency" as unbilled_amount_foreign
                     FROM PSEDM_FINANCE_PROD.EDM_GTM_FPA.ACCRUALS_AUTOMATION_PO_ANALYSIS_INPUT
+                    ORDER BY LOOKUP_KEY
                 """
 
                 cursor.execute(query)
@@ -604,11 +909,88 @@ class SnowflakeDataClient:
             logger.error(f"Error fetching PO lines for accrual analysis: {str(e)}")
             return []
 
+    def get_related_bills_for_pos(self, po_numbers: List[str]) -> Dict[str, List[Dict]]:
+        """
+        Get related bills for a specific list of PO numbers from
+        ACCRUALS_AUTOMATION_RELATED_BILLS_FOR_ANALYSIS_INPUT view.
+
+        This method filters bills by PO_NUMBER to support batch processing
+        and avoid loading all bills into memory at once.
+
+        Args:
+            po_numbers: List of PO numbers to fetch bills for
+
+        Returns:
+            Dict mapping PO_NUMBER to list of bill line items
+        """
+        if not po_numbers:
+            return {}
+
+        try:
+            with self._get_connection() as conn:
+                cursor = conn.cursor(DictCursor)
+
+                # Create IN clause for PO numbers
+                # Snowflake supports up to 16,384 items in IN clause
+                placeholders = ','.join(['%s'] * len(po_numbers))
+
+                query = f"""
+                    SELECT
+                        PO_NUMBER,
+                        BILL_NUMBER,
+                        BILL_TRANSACTION_ID,
+                        ACCOUNT_NAME,
+                        POSTING_PERIOD,
+                        CALENDAR_PERIOD,
+                        BILL_MEMO,
+                        BILL_LINE_MEMO,
+                        BILL_CURRENCY,
+                        BILL_AMOUNT_FOREIGN,
+                        RELATED_INVOICE_NAME,
+                        RELATED_INVOICE_DATE,
+                        RELATED_INVOICE_SERVICE_DESCRIPTION,
+                        RELATED_INVOICE_SERVICE_PERIOD,
+                        RELATED_INVOICE_LINE_ITEMS_SUMMARY,
+                        RELATED_INVOICE_TOTAL_NET_AMOUNT
+                    FROM PSEDM_FINANCE_PROD.EDM_GTM_FPA.ACCRUALS_AUTOMATION_RELATED_BILLS_FOR_ANALYSIS_INPUT
+                    WHERE PO_NUMBER IN ({placeholders})
+                    ORDER BY PO_NUMBER, POSTING_PERIOD DESC, BILL_TRANSACTION_ID
+                """
+
+                logger.info(f"Fetching related bills for {len(po_numbers)} POs from Snowflake...")
+                cursor.execute(query, po_numbers)
+                rows = cursor.fetchall()
+
+                # Group bills by PO_NUMBER
+                bills_by_po = {}
+                for row in rows:
+                    bill_dict = dict(row)
+                    po_number = bill_dict.get('PO_NUMBER')
+
+                    if po_number not in bills_by_po:
+                        bills_by_po[po_number] = []
+
+                    bills_by_po[po_number].append(bill_dict)
+
+                total_bills = len(rows)
+                total_pos = len(bills_by_po)
+                logger.info(f"Loaded {total_bills} bill line items for {total_pos} POs from Snowflake")
+
+                return bills_by_po
+
+        except Exception as e:
+            logger.error(f"Error fetching related bills for POs: {str(e)}")
+            return {}
+
     def get_all_related_bills(self) -> Dict[str, List[Dict]]:
         """
         Get ALL related bills and invoice data from
         ACCRUALS_AUTOMATION_RELATED_BILLS_FOR_ANALYSIS_INPUT view
         and group them by PO_NUMBER for efficient in-memory lookup
+
+        NOTE: This method loads all bills into memory at once.
+        For large datasets (5000+ POs), consider using get_related_bills_for_pos()
+        with batch processing instead.
 
         Returns:
             Dict mapping PO_NUMBER to list of bill line items
@@ -696,3 +1078,131 @@ class SnowflakeDataClient:
         except Exception as e:
             logger.error(f"Error fetching analyzed PO lines for month {analysis_month}: {str(e)}")
             return set()
+
+    def upload_gdrive_file_ids_to_snowflake(self, csv_file_path: str) -> dict:
+        """
+        REPLACE Google Drive file IDs CSV to Snowflake table ACCRUALS_AUTOMATION_FILE_GDRIVE_IDS
+        (Deletes existing data and replaces with new data)
+
+        Args:
+            csv_file_path: Path to CSV file with Google Drive file IDs
+
+        Returns:
+            Dict with upload results: {
+                'success': bool,
+                'total_rows': int,
+                'inserted': int,
+                'failed': int
+            }
+        """
+        try:
+            import csv as csv_module
+
+            with self._get_connection() as conn:
+                cursor = conn.cursor()
+
+                # Read CSV
+                logger.info(f"Reading CSV file: {csv_file_path}")
+
+                with open(csv_file_path, 'r', encoding='utf-8-sig') as csvfile:
+                    reader = csv_module.DictReader(csvfile)
+                    rows = list(reader)
+
+                if not rows:
+                    logger.info("No rows to upload (CSV is empty)")
+                    return {
+                        'success': True,
+                        'total_rows': 0,
+                        'inserted': 0,
+                        'failed': 0
+                    }
+
+                # Debug: print first row keys to verify column names
+                logger.info(f"CSV columns: {list(rows[0].keys())}")
+                logger.info(f"Replacing ACCRUALS_AUTOMATION_FILE_GDRIVE_IDS table with {len(rows)} rows")
+
+                # Step 1: Truncate table (clear all existing data)
+                logger.info("Truncating ACCRUALS_AUTOMATION_FILE_GDRIVE_IDS table...")
+                truncate_query = "TRUNCATE TABLE PSEDM_FINANCE_PROD.EDM_GTM_FPA.ACCRUALS_AUTOMATION_FILE_GDRIVE_IDS"
+                cursor.execute(truncate_query)
+
+                # Step 2: Insert new data using BATCH INSERT
+                logger.info(f"Batch inserting {len(rows)} rows...")
+                insert_query = """
+                    INSERT INTO PSEDM_FINANCE_PROD.EDM_GTM_FPA.ACCRUALS_AUTOMATION_FILE_GDRIVE_IDS
+                    (BILL_NUMBER, FILE_NAME, GOOGLE_DRIVE_LINK)
+                    VALUES (%s, %s, %s)
+                """
+
+                # Prepare all rows for batch insert
+                rows_prepared = [
+                    (
+                        row['bill_number'] if row['bill_number'] else None,
+                        row['file_name'] if row['file_name'] else None,
+                        row['google_drive_link'] if row['google_drive_link'] else None
+                    )
+                    for row in rows
+                ]
+
+                # Use executemany for batch insert (much faster!)
+                successful_inserts = 0
+                failed_inserts = 0
+
+                try:
+                    cursor.executemany(insert_query, rows_prepared)
+                    conn.commit()
+                    successful_inserts = len(rows_prepared)
+                    logger.info(f"Batch insert complete: {successful_inserts} rows inserted")
+                except Exception as batch_error:
+                    logger.error(f"Batch insert failed: {str(batch_error)}")
+                    # Fallback to row-by-row to identify problematic rows
+                    logger.info("Falling back to row-by-row insert to identify failures...")
+                    failed_rows = []
+
+                    for i, row_data in enumerate(rows_prepared):
+                        try:
+                            cursor.execute(insert_query, row_data)
+                            conn.commit()
+                            successful_inserts += 1
+                        except Exception as row_error:
+                            failed_inserts += 1
+                            logger.error(f"Failed to insert row {i+1}: {str(row_error)}")
+                            failed_rows.append({
+                                'row_index': i+1,
+                                'bill_number': rows[i].get('bill_number', ''),
+                                'file_name': rows[i].get('file_name', ''),
+                                'google_drive_link': rows[i].get('google_drive_link', ''),
+                                'error_reason': str(row_error)
+                            })
+
+                    # Save failed rows to CSV if any
+                    if failed_rows:
+                        from datetime import datetime
+                        failed_csv_path = Path(csv_file_path).parent / f"failed_gdrive_upload_to_snowflake_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv"
+                        logger.info(f"Saving {len(failed_rows)} failed rows to {failed_csv_path}")
+
+                        with open(failed_csv_path, 'w', newline='', encoding='utf-8-sig') as f:
+                            if failed_rows:
+                                writer = csv_module.DictWriter(f, fieldnames=failed_rows[0].keys())
+                                writer.writeheader()
+                                writer.writerows(failed_rows)
+
+                        logger.info(f"Failed rows saved to {failed_csv_path}")
+
+                logger.info(f"Upload complete: {successful_inserts} inserted, {failed_inserts} failed")
+
+                return {
+                    'success': failed_inserts == 0,
+                    'total_rows': len(rows),
+                    'inserted': successful_inserts,
+                    'failed': failed_inserts
+                }
+
+        except Exception as e:
+            logger.error(f"Error uploading Google Drive file IDs to Snowflake: {str(e)}")
+            return {
+                'success': False,
+                'total_rows': 0,
+                'inserted': 0,
+                'failed': 0
+            }

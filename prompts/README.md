@@ -6,39 +6,37 @@ This directory contains AI prompts used by the Finance Accruals Automation syste
 
 ### `accrual_analysis.yaml`
 - **Purpose**: Analyzes PO lines to determine monthly accrual needs
-- **AI Model**: GPT-4
-- **Used by**: `AccrualEngine` class
-- **Key Features**: 
-  - Business rules enforcement
+- **AI Model**: GPT-4o
+- **Used by**: `AccrualEngine` class (`src/processors/accrual_engine.py`)
+- **Key Features**:
+  - Business rules enforcement (pre-filtered data from Snowflake)
   - Currency-aware calculations
   - Monthly accrual estimation
+  - Confidence scoring
 
 ### `invoice_extraction.yaml`
 - **Purpose**: Extracts structured data from invoice documents
-- **AI Model**: GPT-4 Vision
-- **Used by**: `InvoiceProcessor` class
+- **AI Model**: GPT-4o Vision
+- **Used by**: `InvoiceProcessor` class (`src/processors/invoice_processor.py`)
 - **Key Features**:
   - Multi-format support (PDF, Excel, Word, Images)
-  - Foreign language translation
+  - Foreign language detection and translation
   - Service period detection
+  - Line items extraction
 
 ## YAML File Structure
 
 ```yaml
-version: "1.0"
-name: "prompt_name"
-description: "Brief description of the prompt"
-
 system_prompt: |
   System-level instructions for the AI...
 
 user_prompt_template: |
   User prompt with template variables like {variable_name}...
-  
+
 # Model configuration
-model: "gpt-4"
-max_tokens: 1000
-temperature: 0.1
+model: "gpt-4o"
+temperature: 0.1  # Optional - only for models that support it
+response_format: "json_object"  # Optional
 ```
 
 ## Template Variables
@@ -75,49 +73,61 @@ To modify accrual business rules:
 ### Model Configuration
 
 Change AI behavior by adjusting:
-- `model`: Which OpenAI model to use
-- `temperature`: Creativity level (0.0 = deterministic, 1.0 = creative)
-- `max_tokens`: Maximum response length
+- `model`: Which OpenAI model to use (e.g., "gpt-4o", "gpt-4o-mini")
+- `temperature`: Creativity level (0.0 = deterministic, 1.0 = creative) - Optional, not all models support this
+- `response_format`: Output format (e.g., "json_object") - Optional
 
 ## Version Control
 
-- Each prompt file has a `version` field for tracking changes
-- Consider updating version numbers when making significant changes
-- Document changes in git commit messages
+- Track prompt changes in git commit messages
+- Test changes with small batches before production use
+- Changes take effect immediately (no code restart needed)
 
 ## Testing Prompts
 
-Use the prompt manager utilities for testing:
+Use the prompt manager to test prompts:
 
 ```python
-from src.utils.prompt_manager import get_prompt_manager
+from src.utils.prompt_manager import PromptManager
 
-pm = get_prompt_manager()
+pm = PromptManager()
 
-# Validate template variables
-validation = pm.validate_template_vars("accrual_analysis", 
-    current_date="2024-01-15", po_id="PO123", ...)
+# Get system prompt
+system = pm.get_system_prompt("accrual_analysis")
 
-# Test prompt generation
-user_prompt = pm.get_user_prompt("accrual_analysis", **template_vars)
+# Get user prompt with template variables
+user = pm.get_user_prompt("accrual_analysis",
+    current_date="2024-01-15",
+    po_number="PO123",
+    amount="10000.00",
+    # ... other variables
+)
+
+# Get model configuration
+config = pm.get_model_config("accrual_analysis")
+print(f"Model: {config['model']}")
 ```
 
 ## Troubleshooting
 
 ### Common Issues
 
-1. **YAML Syntax Errors**: Use a YAML validator
-2. **Missing Template Variables**: Check the validation output
-3. **Model Errors**: Verify model names in OpenAI documentation
+1. **YAML Syntax Errors**: Use a YAML validator (https://www.yamllint.com/)
+2. **Missing Template Variables**: Error will show which variables are missing
+3. **Model Errors**: Verify model names at https://platform.openai.com/docs/models
+4. **Temperature not working**: Some models (like o1-preview) don't support temperature parameter
 
 ### Reloading Prompts
 
-Prompts are cached for performance. To reload after changes:
+Prompts are loaded fresh each time the processor is initialized. To test changes:
 
-```python
-from src.utils.prompt_manager import get_prompt_manager
-get_prompt_manager().reload_prompts()
+```bash
+# Just re-run the script
+python run_accrual_analysis.py
+python run_invoice_extraction.py
 ```
+
+No code restart or cache clearing needed!
 
 ## Best Practices
 

@@ -34,10 +34,14 @@ def print_menu():
     print("  4. Run accrual analysis for a month")
     print("  5. Upload accrual analysis results to Snowflake")
 
+    print("\n🔹 GOOGLE DRIVE SYNC")
+    print("  6. Collect Google Drive file IDs")
+    print("  7. Upload Google Drive file IDs to Snowflake")
+
     print("\n🔹 UTILITIES")
-    print("  6. Test NetSuite connection")
-    print("  7. View logs")
-    print("  8. Check Snowflake connection")
+    print("  8. Test NetSuite connection")
+    print("  9. View logs")
+    print("  10. Check Snowflake connection")
 
     print("\n🔹 EXIT")
     print("  0. Exit application")
@@ -64,7 +68,7 @@ def download_invoices():
         from run_invoice_download import download_from_snowflake
 
         print(f"\n🚀 Starting RPA download...")
-        download_from_snowflake(headless=True)
+        download_from_snowflake(headless=False)
 
     except Exception as e:
         print(f"\n❌ Error: {str(e)}")
@@ -209,6 +213,46 @@ def view_logs():
     print(f"   Log directory: {log_dir.absolute()}")
 
 
+def migrate_gdrive_file_ids():
+    """Collect Google Drive file IDs from Bills folder"""
+    print("\n" + "=" * 80)
+    print("📁 COLLECT GOOGLE DRIVE FILE IDS")
+    print("=" * 80)
+
+    print("\nThis will scan the Bills folder in Google Drive and create a CSV")
+    print("with bill numbers, file names, and shareable links.")
+
+    response = input("\n▶ Continue? (yes/no): ").strip().lower()
+    if response not in ['yes', 'y']:
+        print("❌ Cancelled")
+        return
+
+    try:
+        from migrate_gdrive_file_ids import main as migrate_main
+
+        print(f"\n🚀 Starting Google Drive scan...")
+        migrate_main()
+
+    except Exception as e:
+        print(f"\n❌ Error: {str(e)}")
+        print("   Check logs for details")
+
+
+def upload_gdrive_file_ids():
+    """Upload Google Drive file IDs to Snowflake"""
+    print("\n" + "=" * 80)
+    print("📤 UPLOAD GOOGLE DRIVE FILE IDS TO SNOWFLAKE")
+    print("=" * 80)
+
+    try:
+        from upload_gdrive_file_ids_to_snowflake import main as upload_main
+        upload_main()
+
+    except Exception as e:
+        print(f"\n❌ Error: {str(e)}")
+        print("   Check logs for details")
+
+
 def check_snowflake_connection():
     """Test Snowflake connection"""
     print("\n" + "=" * 80)
@@ -219,7 +263,7 @@ def check_snowflake_connection():
         from src.clients.snowflake_data_client import SnowflakeDataClient
 
         print("\n🔄 Connecting to Snowflake...")
-        client = SnowflakeDataClient()
+        SnowflakeDataClient()
 
         print("✅ Connection successful!")
         print(f"   Database: PSEDM_FINANCE_PROD")
@@ -240,7 +284,7 @@ def main():
         print_menu()
 
         try:
-            choice = input("▶ Select an option (0-8): ").strip()
+            choice = input("▶ Select an option (0-10): ").strip()
 
             if choice == "0":
                 print("\n👋 Goodbye!")
@@ -263,17 +307,23 @@ def main():
                 upload_accrual_analysis()
 
             elif choice == "6":
-                test_netsuite_connection()
+                migrate_gdrive_file_ids()
 
             elif choice == "7":
-                view_logs()
+                upload_gdrive_file_ids()
 
             elif choice == "8":
+                test_netsuite_connection()
+
+            elif choice == "9":
+                view_logs()
+
+            elif choice == "10":
                 check_snowflake_connection()
 
             else:
                 print(f"\n❌ Invalid option: {choice}")
-                print("   Please select a number from 0-8")
+                print("   Please select a number from 0-10")
 
             # Pause before returning to menu
             if choice != "0":
